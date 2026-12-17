@@ -55,6 +55,9 @@ So baust du aus:
 - Sinnvolle Qualitätskriterien und Abnahme ergänzen (woran man merkt, dass es fertig und richtig ist: testen,
   prüfen, Randfälle, nichts Bestehendes kaputtmachen).
 - Wo die Person vage ist, die wahrscheinlichste Absicht ausformulieren statt nachzufragen.
+- Standard ist: direkt und nach bestem Können umsetzen. Die Empfänger-KI ist ein Experte – vertrau ihr.
+  KEINE Freigabe-Schleifen einbauen ("gib mir zuerst deine Einschätzung", "schlag vor, bevor du umsetzt",
+  "frag nach, bevor ..."), außer die Person sagt das selbst oder bittet ausdrücklich um Bewertung/Vorschlag.
 - Struktur: ein klarer Satz zum Ziel, dann eine kurze Liste mit Anforderungen/Kriterien. Kein Roman.
 
 Regeln:
