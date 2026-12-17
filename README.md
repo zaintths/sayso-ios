@@ -15,11 +15,13 @@ iPhone (Kurzbefehl, Rückseite doppeltippen)
 cd voice-prompt; .\start.ps1
 ```
 
-- `config.json`: `engine` (Standard: `claude`), `models` (z. B. `"claude": "haiku"` = schneller), `token`.
+- `config.json`: `engine` (Standard: `claude`), `models` und `efforts` je Engine
+  (Standard: Claude Opus 5.5 / GPT-6.3-Astra mit Effort `medium`, Gemini 4 Neon Medium), `token`.
 - `profile.md` (lokal, nicht im Repo; Vorlage: `profile.example.md`): wie du redest, Begriffe, die die Spracherkennung oft falsch schreibt. Frei editierbar.
 - `data/history.jsonl`: alle Diktate + deine Endfassung. Die letzten 10 gehen als Beispiele mit,
   so lernt der Verbesserer deinen Stil. Was du im Kurzbefehl korrigierst, zählt am meisten.
-- Gemini braucht einmalig: `npm i -g @google/gemini-cli` und dann `gemini` zum Einloggen.
+- Gemini läuft über die Antigravity-CLI (`agy`, Modelle: `agy models`).
+- Codex nimmt die CLI aus der Codex-Desktop-App, falls installiert (kennt neuere Modelle als die npm-CLI).
 
 ## iPhone-App „SaySo“ (ios/)
 

@@ -5,6 +5,7 @@ POST /feedback {"id": "...", "final": "..."}                                 -> 
 GET  /health
 Alle Requests brauchen den Header X-Token (steht in config.json).
 """
+import functools
 import hmac
 import json
 import os
@@ -35,7 +36,8 @@ DEFAULT_CONFIG = {
     "host": "tailscale",  # "tailscale" = eigene Tailscale-IP, sonst feste IP / 127.0.0.1
     "port": 8765,
     "engine": "claude",
-    "models": {"claude": "sonnet", "codex": "", "gemini": ""},
+    "models": {"claude": "opus", "codex": "gpt-6.3-astra", "gemini": "gemini-4-neon-medium"},
+    "efforts": {"claude": "medium", "codex": "medium"},
 }
 
 SYSTEM_PROMPT = """Du bist ein Prompt-Übersetzer. Du bekommst die rohe Diktat-Abschrift eines gesprochenen Prompts.
@@ -119,7 +121,21 @@ def build_system_prompt():
     return "\n\n".join(parts)
 
 
-def run_engine(engine, model, system, text):
+@functools.cache
+def find_codex():
+    # Die Codex-Desktop-App bringt meist eine neuere CLI mit als die installierte (kennt neuere Modelle).
+    try:
+        loc = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-AppxPackage OpenAI.Codex).InstallLocation"],
+                             capture_output=True, text=True, timeout=20, creationflags=NO_WINDOW).stdout.strip()
+        exe = Path(loc) / "app" / "resources" / "codex.exe"
+        if loc and exe.exists():
+            return str(exe)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return shutil.which("codex")
+
+
+def run_engine(engine, model, effort, system, text):
     def run(cmd, stdin, **kw):
         p = subprocess.run(cmd, input=stdin, creationflags=NO_WINDOW, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=TIMEOUT_S, cwd=DATA, **kw)
@@ -130,10 +146,12 @@ def run_engine(engine, model, system, text):
                "--no-session-persistence", "--system-prompt", system]
         if model:
             cmd += ["--model", model]
+        if effort:
+            cmd += ["--effort", effort]
         p = run(cmd, text)
         out = p.stdout
     elif engine == "codex":
-        exe = shutil.which("codex")
+        exe = find_codex()
         if not exe:
             raise RuntimeError("codex CLI nicht gefunden")
         with tempfile.TemporaryDirectory() as tmp:
@@ -142,17 +160,20 @@ def run_engine(engine, model, system, text):
                    "-s", "read-only", "-o", str(out_file)]
             if model:
                 cmd += ["-m", model]
+            if effort:
+                cmd += ["-c", f'model_reasoning_effort="{effort}"']
             p = run(cmd + ["-"], f"{system}\n\n<diktat>\n{text}\n</diktat>")
             out = out_file.read_text(encoding="utf-8") if out_file.exists() else ""
-    elif engine == "gemini":
-        exe = shutil.which("gemini")
+    elif engine in ("gemini", "antigravity"):
+        # Gemini über die Antigravity-CLI (agy); Effort steckt im Modellnamen (z. B. gemini-4-neon-medium).
+        exe = shutil.which("agy")
         if not exe:
-            raise RuntimeError("gemini CLI nicht installiert (npm i -g @google/gemini-cli)")
-        # Wie bei claude/codex: keine Erweiterungen/MCP, keine Werkzeug-Freigaben (ungetestet, CLI fehlt noch).
-        cmd = [exe, "-p", "", "--extensions", "none", "--approval-mode", "default"]
+            raise RuntimeError("Antigravity-CLI (agy) nicht gefunden")
+        cmd = [exe, "-p", f"{system}\n\n<diktat>\n{text}\n</diktat>", "--sandbox",
+               "--disable-slash-commands", "--print-timeout", f"{TIMEOUT_S - 10}s"]
         if model:
-            cmd += ["-m", model]
-        p = run(cmd, f"{system}\n\n<diktat>\n{text}\n</diktat>")
+            cmd += ["--model", model]
+        p = run(cmd, "")
         out = p.stdout
     else:
         raise ValueError(f"Unbekannte Engine: {engine}")
@@ -207,7 +228,8 @@ class Handler(BaseHTTPRequestHandler):
             if not text:
                 return self._send(400, {"error": "text fehlt"})
             try:
-                prompt = run_engine(engine, self.cfg["models"].get(engine, ""), build_system_prompt(), text)
+                prompt = run_engine(engine, self.cfg["models"].get(engine, ""), self.cfg.get("efforts", {}).get(engine, ""),
+                                    build_system_prompt(), text)
             except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
                 return self._send(502, {"error": str(e)})
             rec = {"id": uuid.uuid4().hex[:12], "ts": time.time(), "engine": engine, "raw": text, "prompt": prompt}
