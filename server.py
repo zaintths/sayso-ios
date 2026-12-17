@@ -172,7 +172,7 @@ def run_engine(engine, model, effort, system, text):
         if exe.lower().endswith((".cmd", ".bat")):
             # Diktattext steht in argv: bei Batch-Wrappern wäre das Befehlsinjektion.
             raise RuntimeError("agy muss eine .exe sein, kein .cmd/.bat-Wrapper")
-        cmd = [exe, "-p", f"{system}\n\n<diktat>\n{text}\n</diktat>", "--sandbox",
+        cmd = [exe, "-p", f"{system}\n\n<diktat>\n{text}\n</diktat>", "--sandbox", "--mode", "plan",
                "--disable-slash-commands", "--print-timeout", f"{TIMEOUT_S - 10}s"]
         if model:
             cmd += ["--model", model]
