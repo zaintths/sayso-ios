@@ -25,7 +25,7 @@ final class KeyboardViewController: UIInputViewController {
             host.view.topAnchor.constraint(equalTo: view.topAnchor),
             host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
-        let height = view.heightAnchor.constraint(equalToConstant: 250)
+        let height = view.heightAnchor.constraint(equalToConstant: 270)
         height.priority = .defaultHigh
         height.isActive = true
         host.didMove(toParent: self)
@@ -66,6 +66,9 @@ final class KeyboardModel: ObservableObject {
     var openApp: () -> Void = {}
 
     private var waitingForPong = false
+    @Published var chatName = ""
+    @Published var chats: [Bridge.Chat] = []
+    @Published var showChats = false
     @Published var lastPrompt = UserDefaults.standard.string(forKey: "lastPrompt") ?? "" {
         didSet { UserDefaults.standard.set(lastPrompt, forKey: "lastPrompt") }
     }
@@ -87,6 +90,27 @@ final class KeyboardModel: ObservableObject {
     func appeared(fullAccess: Bool) {
         self.fullAccess = fullAccess
         refresh()
+        if fullAccess { loadChats() }
+    }
+
+    // MARK: Chat wählen
+
+    func loadChats(select id: String? = nil) {
+        Task {
+            do {
+                let r = try await Bridge.chats(select: id)
+                chats = r.chats
+                chatName = r.chats.first { $0.id == r.active }?.name ?? ""
+                if id != nil { showChats = false }
+            } catch {
+                if showChats { line = "PC nicht erreichbar – Tailscale an?" }
+            }
+        }
+    }
+
+    func chatTapped() {
+        showChats.toggle()
+        if showChats { loadChats() }
     }
 
     func micTapped() {
@@ -151,6 +175,7 @@ final class KeyboardModel: ObservableObject {
                 }
                 insert(state.text)
                 lastPrompt = state.text
+                if let name = state.chatName { chatName = name }
                 line = state.replaces == nil ? "Eingefügt. Prüfen und senden – oder „Ändern“." : "Geändert. Prüfen und senden."
             } else {
                 line = "Mikro antippen und reden."
@@ -164,7 +189,30 @@ struct KeyboardView: View {
     @ObservedObject var model: KeyboardModel
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
+            HStack {
+                Button(action: model.chatTapped) {
+                    Label(model.chatName.isEmpty ? "Kein Chat" : model.chatName, systemImage: "bubble.left.and.text.bubble.right")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(Color(.secondarySystemBackground), in: Capsule())
+                }
+                .foregroundStyle(.primary)
+                .disabled(!model.fullAccess)
+                .accessibilityLabel("Aktiver Chat: \(model.chatName.isEmpty ? "keiner" : model.chatName). Wechseln")
+                Spacer()
+            }
+            if model.showChats {
+                ScrollView {
+                    VStack(spacing: 6) {
+                        chatRow(id: "", name: "Kein Chat")
+                        ForEach(model.chats) { chatRow(id: $0.id, name: $0.name) }
+                        Text("Neuen Chat anlegen: im Diktat „neuer Chat …“ sagen.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            } else {
             Text(model.line)
                 .font(.footnote)
                 .foregroundStyle(model.phase == .failed ? Color.red : Color.secondary)
@@ -202,6 +250,7 @@ struct KeyboardView: View {
                     .accessibilityLabel("Prompt per Sprache ändern")
                 }
             }
+            }
 
             HStack(spacing: 8) {
                 key(systemImage: "globe", label: "Nächste Tastatur", action: model.nextKeyboard)
@@ -212,6 +261,20 @@ struct KeyboardView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
+    }
+
+    private func chatRow(id: String, name: String) -> some View {
+        let selected = (id.isEmpty && model.chatName.isEmpty) || model.chats.first { $0.id == id }?.name == model.chatName && !id.isEmpty
+        return Button { model.loadChats(select: id) } label: {
+            HStack {
+                Text(name)
+                Spacer()
+                if selected { Image(systemName: "checkmark") }
+            }
+            .padding(.horizontal, 14).frame(minHeight: 38)
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+        }
+        .foregroundStyle(.primary)
     }
 
     private func key(systemImage: String? = nil, text: String? = nil, label: String,

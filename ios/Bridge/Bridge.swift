@@ -20,6 +20,7 @@ enum Bridge {
         var id = ""
         var updated = Date.distantPast
         var replaces: String?   // bei "Ändern": der alte Prompt, den die Tastatur ersetzen soll
+        var chatName: String?   // Chat, dem der PC den Prompt zugeordnet hat
     }
 
     private static var fileURL: URL? {
@@ -33,8 +34,9 @@ enum Bridge {
         return state
     }
 
-    static func write(_ phase: State.Phase, text: String = "", id: String = "", replaces: String? = nil) {
-        let state = State(phase: phase, text: text, id: id, updated: Date(), replaces: replaces)
+    static func write(_ phase: State.Phase, text: String = "", id: String = "", replaces: String? = nil,
+                      chatName: String? = nil) {
+        let state = State(phase: phase, text: text, id: id, updated: Date(), replaces: replaces, chatName: chatName)
         if let url = fileURL, let data = try? JSONEncoder().encode(state) {
             try? data.write(to: url, options: .atomic)
         }
@@ -46,6 +48,34 @@ enum Bridge {
     private static var requestURL: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?
             .appendingPathComponent("request")
+    }
+
+    // MARK: Chats (die Tastatur fragt den PC direkt; Adresse + Token legt die App hier ab)
+
+    struct Chat: Decodable, Identifiable, Hashable { let id: String; let name: String }
+    struct Chats: Decodable { let chats: [Chat]; let active: String }
+
+    private static var shared: UserDefaults? { UserDefaults(suiteName: group) }
+
+    static func shareServer(url: String, token: String) {
+        shared?.set(url, forKey: "serverURL")
+        shared?.set(token, forKey: "token")
+    }
+
+    /// Liste der Chats; mit `select` wird vorher der aktive Chat gesetzt ("" = keiner).
+    static func chats(select id: String? = nil) async throws -> Chats {
+        guard let d = shared, let base = URL(string: d.string(forKey: "serverURL") ?? ""),
+              let token = d.string(forKey: "token"), !token.isEmpty else { throw URLError(.userAuthenticationRequired) }
+        var req = URLRequest(url: base.appendingPathComponent(id == nil ? "chats" : "chat"), timeoutInterval: 8)
+        req.setValue(token, forHTTPHeaderField: "X-Token")
+        if let id {
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONEncoder().encode(["id": id])
+        }
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        return try JSONDecoder().decode(Chats.self, from: data)
     }
 
     private static var editURL: URL? {

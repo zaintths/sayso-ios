@@ -40,6 +40,7 @@ enum Permissions {
 struct RefineResult: Decodable {
     let id: String
     let prompt: String
+    let chatName: String?
 }
 
 enum PromptClient {
@@ -83,7 +84,10 @@ enum PromptClient {
 enum AppSettings {
     static var serverURL: String {
         get { UserDefaults.standard.string(forKey: "serverURL") ?? "" }
-        set { UserDefaults.standard.set(newValue.trimmingCharacters(in: .whitespaces), forKey: "serverURL") }
+        set {
+            UserDefaults.standard.set(newValue.trimmingCharacters(in: .whitespaces), forKey: "serverURL")
+            Bridge.shareServer(url: serverURL, token: token)
+        }
     }
 
     /// "" = Standard aus config.json am PC, sonst claude / codex / gemini.
@@ -100,7 +104,10 @@ enum AppSettings {
 
     static var token: String {
         get { Keychain.read("token") ?? "" }
-        set { Keychain.write("token", newValue.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        set {
+            Keychain.write("token", newValue.trimmingCharacters(in: .whitespacesAndNewlines))
+            Bridge.shareServer(url: serverURL, token: token)
+        }
     }
 }
 

@@ -43,6 +43,7 @@ final class RecordingController: ObservableObject {
     private var startedAt = Date()
 
     private init() {
+        Bridge.shareServer(url: AppSettings.serverURL, token: AppSettings.token)
         Bridge.observe(.ping) {
             guard RecordingController.shared.armed else { return }
             Bridge.post(.pong)
@@ -231,7 +232,7 @@ final class RecordingController: ObservableObject {
             UIPasteboard.general.string = result.prompt
             History.shared.add(.init(id: result.id, date: Date(), raw: raw, prompt: result.prompt, final: nil))
             status = .idle
-            Bridge.write(.done, text: result.prompt, id: result.id, replaces: editing)
+            Bridge.write(.done, text: result.prompt, id: result.id, replaces: editing, chatName: result.chatName)
             update(.done, text: result.prompt, on: current)
         } catch {
             status = .failed(error.localizedDescription)

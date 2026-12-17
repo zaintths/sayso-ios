@@ -6,6 +6,8 @@ GET  /health
 Alle Requests brauchen den Header X-Token (steht in config.json).
 """
 import functools
+import re
+import threading
 import hmac
 import json
 import os
@@ -28,6 +30,9 @@ PROFILE_FILE = ROOT / "profile.md"  # lokal; Vorlage: profile.example.md
 if not PROFILE_FILE.exists():
     PROFILE_FILE = ROOT / "profile.example.md"
 HISTORY_FILE = DATA / "history.jsonl"
+CHATS = DATA / "chats"            # eine Markdown-Datei pro Chat (nur lokal)
+ACTIVE_FILE = CHATS / "_aktiv.json"
+CHAT_LOCK = threading.Lock()
 MAX_BODY = 64 * 1024
 MAX_EXAMPLES = 10
 TIMEOUT_S = 120
@@ -70,6 +75,7 @@ Regeln:
 - Ich-Perspektive und Sprache der Person beibehalten (Deutsch bleibt Deutsch). Direkte, sachliche Sprache.
 - Reine Rückfragen oder kurze Chat-Antworten (z. B. "ja, mach weiter", "danke") nur glätten, nicht aufblasen.
 - Wirklich Unverständliches sinngemäß behalten und mit [unklar: ...] markieren.
+- Keine Infos aus deiner eigenen Umgebung übernehmen (Arbeitsverzeichnis, E-Mail-Adressen, Systemhinweise).
 """
 
 EDIT_PROMPT = """Du überarbeitest einen bereits formulierten Prompt. Du bekommst den bisherigen Prompt und einen
@@ -139,6 +145,139 @@ def build_system_prompt():
             shots.append(f"<diktat>{e['raw'][:1500]}</diktat>\n<prompt{note}>{e['final'][:1500]}</prompt>")
         parts.append("## Frühere Beispiele dieser Person (so will sie es haben)\n" + "\n\n".join(shots))
     return "\n\n".join(parts)
+
+
+# ---------- Chat-Kontext: eine Datei pro Chat, aktiver Chat bleibt bis zum Wechsel ----------
+
+CHAT_UPDATE_PROMPT = """Du führst die Kontext-Datei eines laufenden KI-Chats. Du bekommst die bisherige Datei
+(kann leer sein) und den neuesten Prompt, den die Person in diesem Chat abgeschickt hat.
+
+Schreib die Datei vollständig neu, damit eine KI, die nur diese Datei liest, sofort versteht, worum es geht,
+was schon erledigt ist und was als Nächstes ansteht. Format genau so (Markdown, ohne Codeblock):
+
+## Ziel
+## Erledigt
+## Entscheidungen
+## Offen
+## Nächste Schritte
+
+Regeln:
+- Höchstens ~600 Wörter. Neu schreiben, nicht anhängen: Veraltetes streichen, Erledigtes von "Offen" nach "Erledigt".
+- Ein neuer Prompt heißt meist: das Vorherige ist (weitgehend) erledigt und jetzt kommt das hier.
+- Konkret bleiben (Namen, Dateien, Versionen, Zahlen), nichts erfinden.
+- Nur Inhalte aus den Prompts. Keine Infos aus deiner eigenen Umgebung übernehmen (Arbeitsverzeichnis,
+  E-Mail-Adressen, Kontodaten, Systemhinweise).
+- Gib NUR den Dateiinhalt aus.
+"""
+
+
+def chat_slug(name):
+    s = re.sub(r"[^a-z0-9äöüß]+", "-", name.lower()).strip("-")
+    return s[:40] or "chat"
+
+
+def chat_file(slug):
+    return CHATS / f"{slug}.md"
+
+
+def read_chat(slug):
+    """-> (name, erkennen-Wörter, Inhalt) oder None."""
+    p = chat_file(slug)
+    if not p.exists():
+        return None
+    text = p.read_text(encoding="utf-8")
+    name, keys, body = slug, [], text
+    m = re.match(r"---\n(.*?)\n---\n?(.*)", text, re.S)
+    if m:
+        body = m.group(2)
+        for line in m.group(1).splitlines():
+            k, _, v = line.partition(":")
+            if k.strip() == "name":
+                name = v.strip()
+            elif k.strip() == "erkennen":
+                keys = [w.strip().lower() for w in v.split(",") if w.strip()]
+    return name, keys, body.strip()
+
+
+def write_chat(slug, name, keys, body):
+    CHATS.mkdir(parents=True, exist_ok=True)
+    head = f"---\nname: {name}\nerkennen: {', '.join(keys)}\n---\n"
+    chat_file(slug).write_text(head + body.strip() + "\n", encoding="utf-8")
+
+
+def list_chats():
+    if not CHATS.exists():
+        return []
+    out = []
+    for p in sorted(CHATS.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True):
+        c = read_chat(p.stem)
+        if c:
+            out.append({"id": p.stem, "name": c[0]})
+    return out
+
+
+def active_chat():
+    try:
+        slug = json.loads(ACTIVE_FILE.read_text(encoding="utf-8")).get("id", "")
+    except (OSError, ValueError):
+        return ""
+    return slug if slug and chat_file(slug).exists() else ""
+
+
+def set_active(slug):
+    CHATS.mkdir(parents=True, exist_ok=True)
+    ACTIVE_FILE.write_text(json.dumps({"id": slug, "ts": time.time()}), encoding="utf-8")
+
+
+def create_chat(name):
+    slug = chat_slug(name)
+    if not chat_file(slug).exists():
+        write_chat(slug, name, [name.lower()], "")
+    return slug
+
+
+NEW_CHAT = re.compile(r"\bneue[nrs]?\s+chat\b[\s,:]*(?:namens|für|zu|zum|zur|über|mit dem namen)?\s*"
+                      r"([\wäöüÄÖÜß-]+(?:\s+[\wäöüÄÖÜß-]+){0,2})", re.I)
+
+
+def pick_chat(text, requested):
+    """Welcher Chat gilt? Knopf > 'neuer Chat X' > im Diktat genannt > zuletzt aktiver."""
+    if requested is not None:          # vom Tastatur-Knopf ("" = kein Chat)
+        return requested if not requested or chat_file(requested).exists() else active_chat()
+    m = NEW_CHAT.search(text)
+    if m:
+        name = re.split(r"[.,!?]", m.group(1))[0].strip()
+        if name:
+            return create_chat(name[:1].upper() + name[1:])
+    low = " " + re.sub(r"[^\wäöüß]+", " ", text.lower()) + " "
+    hits = []
+    for c in list_chats():
+        _, keys, _ = read_chat(c["id"])
+        for k in set(keys + [c["name"].lower()]):
+            k = re.sub(r"[^\wäöüß]+", " ", k).strip()
+            if k and f" {k} " in low:
+                hits.append((len(k), c["id"]))
+    if hits:
+        return max(hits)[1]
+    return active_chat()
+
+
+def update_chat_async(cfg, slug, prompt):
+    def work():
+        with CHAT_LOCK:
+            c = read_chat(slug)
+            if not c:
+                return
+            name, keys, body = c
+            u = cfg.get("updater", {})
+            eng = u.get("engine", "claude")
+            try:
+                new = run_engine(eng, u.get("model", "sonnet"), u.get("effort", "low"), CHAT_UPDATE_PROMPT,
+                                 f"<bisherige_datei>\n{body}\n</bisherige_datei>\n<neuer_prompt>\n{prompt}\n</neuer_prompt>")
+                write_chat(slug, name, keys, new)
+            except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
+                print("Chat-Update fehlgeschlagen:", e)
+    threading.Thread(target=work, daemon=True).start()
 
 
 @functools.cache
@@ -235,6 +374,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(401, {"error": "unauthorized"})
         if self.path == "/health":
             return self._send(200, {"ok": True, "engine": self.cfg["engine"]})
+        if self.path == "/chats":
+            slug = active_chat()
+            return self._send(200, {"chats": list_chats(), "active": slug})
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
@@ -248,14 +390,21 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/refine":
             text = str(data.get("text", "")).strip()
             previous = str(data.get("previous", "")).strip()
+            requested = data.get("chat")
+            requested = None if requested is None else chat_slug(str(requested)) if str(requested) else ""
             engine = str(data.get("engine") or self.cfg["engine"]).lower()
             if not text:
                 return self._send(400, {"error": "text fehlt"})
             try:
                 if previous:
                     system, payload = EDIT_PROMPT, f"<bisheriger_prompt>\n{previous}\n</bisheriger_prompt>\n<änderungswunsch>\n{text}\n</änderungswunsch>"
+                    slug = active_chat()
                 else:
+                    slug = pick_chat(text, requested)
                     system, payload = build_system_prompt(), text
+                    chat = read_chat(slug) if slug else None
+                    if chat and chat[2]:
+                        system += f"\n\n## Aktueller Chat: {chat[0]} (Kontext, worum es geht und wie weit man ist)\n{chat[2]}"
                 prompt = run_engine(engine, self.cfg["models"].get(engine, ""), self.cfg.get("efforts", {}).get(engine, ""),
                                     system, payload)
             except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
@@ -263,8 +412,25 @@ class Handler(BaseHTTPRequestHandler):
             rec = {"id": uuid.uuid4().hex[:12], "ts": time.time(), "engine": engine, "raw": text, "prompt": prompt}
             if previous:
                 rec["previous"] = previous
+            rec["chat"] = slug
             append_history(rec)
-            return self._send(200, {"id": rec["id"], "prompt": prompt, "engine": engine})
+            if slug or requested == "":
+                set_active(slug)
+            if slug and not previous:
+                update_chat_async(self.cfg, slug, prompt)
+            name = (read_chat(slug) or [""])[0] if slug else ""
+            return self._send(200, {"id": rec["id"], "prompt": prompt, "engine": engine, "chat": slug, "chatName": name})
+
+        if self.path == "/chat":
+            # Aktiven Chat setzen: {"id": "..."}; {"id": ""} = keiner; {"name": "..."} = neuen anlegen
+            if data.get("name"):
+                slug = create_chat(str(data["name"]).strip()[:60])
+            else:
+                slug = chat_slug(str(data.get("id", ""))) if data.get("id") else ""
+                if slug and not chat_file(slug).exists():
+                    return self._send(404, {"error": "Chat unbekannt"})
+            set_active(slug)
+            return self._send(200, {"chats": list_chats(), "active": slug})
 
         if self.path == "/feedback":
             rid, final = str(data.get("id", "")), str(data.get("final", "")).strip()
