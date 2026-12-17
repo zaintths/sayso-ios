@@ -1,0 +1,28 @@
+name: SaySo kompilieren
+
+on:
+  push:
+    paths: ["ios/**", ".github/workflows/sayso-check.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode-Projekt erzeugen
+        run: brew install xcodegen && cd ios && xcodegen generate
+      - name: Für Simulator bauen (ohne Signierung)
+        run: |
+          xcodebuild -version
+          xcodebuild -project ios/SaySo.xcodeproj -scheme SaySo \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 \
+            || { grep -E "error:" build.log | sort -u | head -80; exit 1; }
+          grep -E "warning:" build.log | sort -u | head -40 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: build.log

@@ -1,0 +1,6 @@
+# Token und persönliche Diktate bleiben am PC
+config.json
+data/
+__pycache__/
+ios/SaySo.xcodeproj/
+profile.md

@@ -1,0 +1,56 @@
+# XcodeGen spec; SaySo.xcodeproj is generated in CI (codemagic.yaml) and not checked in.
+name: SaySo
+options:
+  deploymentTarget:
+    iOS: "18.0"
+settings:
+  base:
+    DEVELOPMENT_TEAM: 6S7N28CX8W
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+targets:
+  SaySo:
+    type: application
+    platform: iOS
+    sources: [App, Shared]
+    scheme: {}
+    dependencies:
+      - target: SaySoWidget
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: SaySo
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        ITSAppUsesNonExemptEncryption: false
+        NSSupportsLiveActivities: true
+        UIBackgroundModes: [audio]
+        NSMicrophoneUsageDescription: SaySo nimmt deinen gesprochenen Prompt auf.
+        NSSpeechRecognitionUsageDescription: SaySo wandelt deine Aufnahme auf dem iPhone in Text um.
+        NSAppTransportSecurity:
+          # Der Server läuft per HTTP im eigenen Tailscale-Netz (100.x), Zugriff nur mit Token.
+          NSAllowsArbitraryLoads: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.zaintths.sayso
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  SaySoWidget:
+    type: app-extension
+    platform: iOS
+    sources: [Widget, Shared]
+    info:
+      path: Widget/Info.plist
+      properties:
+        CFBundleDisplayName: SaySo
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.zaintths.sayso.widget
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) WIDGET_EXTENSION"
