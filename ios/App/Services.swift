@@ -93,7 +93,7 @@ enum AppSettings {
 
     /// Wie lange das Mikrofon nach der letzten Nutzung bereit bleibt (0 = bis zum Ausschalten).
     static var keepMicMinutes: Int {
-        get { UserDefaults.standard.object(forKey: "keepMicMinutes") as? Int ?? 60 }
+        get { UserDefaults.standard.object(forKey: "keepMicMinutes") as? Int ?? 0 }  // 0 = bis ich es ausschalte
         set { UserDefaults.standard.set(newValue, forKey: "keepMicMinutes") }
     }
 
