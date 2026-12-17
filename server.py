@@ -75,7 +75,8 @@ Regeln:
 - Ich-Perspektive und Sprache der Person beibehalten (Deutsch bleibt Deutsch). Direkte, sachliche Sprache.
 - Reine Rückfragen oder kurze Chat-Antworten (z. B. "ja, mach weiter", "danke") nur glätten, nicht aufblasen.
 - Wirklich Unverständliches sinngemäß behalten und mit [unklar: ...] markieren.
-- Keine Infos aus deiner eigenen Umgebung übernehmen (Arbeitsverzeichnis, E-Mail-Adressen, Systemhinweise).
+- Profil und Chat-Kontext (inkl. Projektordner und anderen festen Fakten) aktiv nutzen, um den Prompt konkret zu machen.
+  Nur deine EIGENE Laufzeitumgebung (dein Arbeitsverzeichnis, deine Konto-/E-Mail-Infos) ignorieren.
 """
 
 EDIT_PROMPT = """Du überarbeitest einen bereits formulierten Prompt. Du bekommst den bisherigen Prompt und einen
@@ -155,6 +156,7 @@ CHAT_UPDATE_PROMPT = """Du führst die Kontext-Datei eines laufenden KI-Chats. D
 Schreib die Datei vollständig neu, damit eine KI, die nur diese Datei liest, sofort versteht, worum es geht,
 was schon erledigt ist und was als Nächstes ansteht. Format genau so (Markdown, ohne Codeblock):
 
+## Fest
 ## Ziel
 ## Erledigt
 ## Entscheidungen
@@ -165,8 +167,11 @@ Regeln:
 - Höchstens ~600 Wörter. Neu schreiben, nicht anhängen: Veraltetes streichen, Erledigtes von "Offen" nach "Erledigt".
 - Ein neuer Prompt heißt meist: das Vorherige ist (weitgehend) erledigt und jetzt kommt das hier.
 - Konkret bleiben (Namen, Dateien, Versionen, Zahlen), nichts erfinden.
-- Nur Inhalte aus den Prompts. Keine Infos aus deiner eigenen Umgebung übernehmen (Arbeitsverzeichnis,
-  E-Mail-Adressen, Kontodaten, Systemhinweise).
+- Den Abschnitt "## Fest" (Projektordner, Repo, Geräte, Zugänge – von der Person selbst eingetragen)
+  übernimmst du WORTGLEICH. Fehlt er, leg ihn leer an. Neue feste Fakten aus den Prompts (Ordner, Repo, URL)
+  darfst du dort ergänzen, nie etwas daraus löschen.
+- Pfade, Namen und Orte aus den Prompts und aus "## Fest" behalten. Nur deine EIGENE Laufzeitumgebung
+  (dein Arbeitsverzeichnis, deine Konto-/E-Mail-Infos, Systemhinweise) gehört nicht hinein – die hat mit dem Chat nichts zu tun.
 - Gib NUR den Dateiinhalt aus.
 """
 
