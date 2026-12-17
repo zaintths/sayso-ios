@@ -20,7 +20,10 @@ jobs:
         run: |
           test -n "$ASC_KEY_P8" || { echo "Secret ASC_KEY_P8 fehlt"; exit 1; }
           mkdir -p "$RUNNER_TEMP/keys"
-          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/keys/AuthKey.p8"
+          # Robust gegen Windows-Zeilenenden, Leerzeichen und fehlende Umbrüche beim Einfügen.
+          body=$(printf '%s' "$ASC_KEY_P8" | tr -d '\r' | sed 's/-----[A-Z ]*-----//g' | tr -d ' \n\t')
+          { echo "-----BEGIN PRIVATE KEY-----"; echo "$body" | fold -w 64; echo "-----END PRIVATE KEY-----"; } > "$RUNNER_TEMP/keys/AuthKey.p8"
+          openssl pkey -in "$RUNNER_TEMP/keys/AuthKey.p8" -noout || { echo "ASC_KEY_P8 ist kein gültiger Schlüssel (Länge Inhalt: ${#body})"; exit 1; }
       - name: Archivieren (automatische Signierung)
         run: |
           xcodebuild archive -project ios/SaySo.xcodeproj -scheme SaySo \
