@@ -30,6 +30,13 @@ final class RecordingController: ObservableObject {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var gotFinal = false
+    // iOS beendet eine Erkennung nach Pausen bzw. ~1 Minute oder setzt intern neu an:
+    // fertige Abschnitte sammeln, sonst geht der Anfang verloren.
+    private var committed = ""
+    private var segment = ""
+    private var generation = 0
+    private var editing: String?
+    private var transcript: String { [committed, segment].filter { !$0.isEmpty }.joined(separator: " ") }
     private var lastPartialWrite = Date.distantPast
     private var disarmTask: Task<Void, Never>?
     private var activity: Activity<PromptActivityAttributes>?
@@ -145,31 +152,58 @@ final class RecordingController: ObservableObject {
             throw error
         }
 
+        partial = ""
+        committed = ""
+        segment = ""
+        gotFinal = false
+        editing = Bridge.takeEditTarget()
+        self.recognizer = recognizer
+        startRecognition()
+        status = .recording(startedAt)
+        Bridge.write(.recording)
+    }
+
+    private func startRecognition() {
+        guard let recognizer else { return }
+        generation += 1
+        let gen = generation
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
         req.addsPunctuation = true
         if recognizer.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
-        partial = ""
-        gotFinal = false
-        self.recognizer = recognizer
         request = req
         task = recognizer.recognitionTask(with: req) { result, error in
             let text = result?.bestTranscription.formattedString
             let isFinal = result?.isFinal ?? false
             let failed = error != nil
-            Task { @MainActor in RecordingController.shared.recognized(text, isFinal: isFinal, failed: failed) }
+            Task { @MainActor in RecordingController.shared.recognized(text, isFinal: isFinal, failed: failed, gen: gen) }
         }
         tap.request = req
-        status = .recording(startedAt)
-        Bridge.write(.recording)
     }
 
-    private func recognized(_ text: String?, isFinal: Bool, failed: Bool) {
-        if let text, !text.isEmpty { partial = text }
-        if isFinal || failed { gotFinal = true }
-        if isRecording, let text, Date().timeIntervalSince(lastPartialWrite) > 0.3 {
+    private func recognized(_ text: String?, isFinal: Bool, failed: Bool, gen: Int) {
+        guard gen == generation else { return }
+        if let text, !text.isEmpty {
+            // Setzt die Erkennung mitten drin neu an (neuer Text kurz und anders), alten Abschnitt behalten.
+            let old = segment.lowercased(), new = text.lowercased()
+            if !old.isEmpty, new.count < old.count / 2, !new.hasPrefix(String(old.prefix(5))) {
+                committed = transcript
+            }
+            segment = text
+        }
+        if isFinal || failed {
+            if isRecording {
+                committed = transcript
+                segment = ""
+                startRecognition()   // weiterhören
+            } else {
+                gotFinal = true
+            }
+        }
+        partial = transcript
+        if isRecording, Date().timeIntervalSince(lastPartialWrite) > 0.3 {
             lastPartialWrite = Date()
-            Bridge.write(.recording, text: text)
+            Bridge.write(.recording, text: partial)
         }
     }
 
@@ -193,11 +227,11 @@ final class RecordingController: ObservableObject {
         let raw = partial.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             guard !raw.isEmpty else { throw SaySoError.emptyTranscript }
-            let result = try await PromptClient.refine(raw)
+            let result = try await PromptClient.refine(raw, previous: editing)
             UIPasteboard.general.string = result.prompt
             History.shared.add(.init(id: result.id, date: Date(), raw: raw, prompt: result.prompt, final: nil))
             status = .idle
-            Bridge.write(.done, text: result.prompt, id: result.id)
+            Bridge.write(.done, text: result.prompt, id: result.id, replaces: editing)
             update(.done, text: result.prompt, on: current)
         } catch {
             status = .failed(error.localizedDescription)

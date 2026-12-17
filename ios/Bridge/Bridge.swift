@@ -19,6 +19,7 @@ enum Bridge {
         var text = ""
         var id = ""
         var updated = Date.distantPast
+        var replaces: String?   // bei "Ändern": der alte Prompt, den die Tastatur ersetzen soll
     }
 
     private static var fileURL: URL? {
@@ -32,8 +33,8 @@ enum Bridge {
         return state
     }
 
-    static func write(_ phase: State.Phase, text: String = "", id: String = "") {
-        let state = State(phase: phase, text: text, id: id, updated: Date())
+    static func write(_ phase: State.Phase, text: String = "", id: String = "", replaces: String? = nil) {
+        let state = State(phase: phase, text: text, id: id, updated: Date(), replaces: replaces)
         if let url = fileURL, let data = try? JSONEncoder().encode(state) {
             try? data.write(to: url, options: .atomic)
         }
@@ -45,6 +46,26 @@ enum Bridge {
     private static var requestURL: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?
             .appendingPathComponent("request")
+    }
+
+    private static var editURL: URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?
+            .appendingPathComponent("edit.txt")
+    }
+
+    /// Tastatur: die nächste Aufnahme ist ein Änderungswunsch für diesen Prompt (nil = neuer Prompt).
+    static func setEditTarget(_ prompt: String?) {
+        guard let url = editURL else { return }
+        if let prompt { try? Data(prompt.utf8).write(to: url, options: .atomic) } else { try? FileManager.default.removeItem(at: url) }
+    }
+
+    /// App: Änderungsziel abholen (wird dabei gelöscht; älter als 2 Minuten zählt nicht).
+    static func takeEditTarget() -> String? {
+        guard let url = editURL,
+              let date = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        try? FileManager.default.removeItem(at: url)
+        return Date().timeIntervalSince(date) < 120 && !text.isEmpty ? text : nil
     }
 
     static func authorize() {

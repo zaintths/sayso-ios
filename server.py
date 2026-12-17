@@ -40,25 +40,42 @@ DEFAULT_CONFIG = {
     "efforts": {"claude": "medium", "codex": "medium"},
 }
 
-SYSTEM_PROMPT = """Du bist ein Prompt-Übersetzer. Du bekommst die rohe Diktat-Abschrift eines gesprochenen Prompts.
-Die Person spricht so, wie man mit einem Menschen redet: Füllwörter, Versprecher, Selbstkorrekturen,
-Wiederholungen, halbe Sätze, Spracherkennungsfehler.
+SYSTEM_PROMPT = """Du bist ein Prompt-Architekt. Du bekommst die rohe Diktat-Abschrift eines gesprochenen Prompts
+(Füllwörter, Versprecher, Selbstkorrekturen, halbe Sätze, Spracherkennungsfehler). Die Person schickt den Prompt
+danach an eine starke KI (Claude, Codex, Gemini) – meist zum Programmieren, Gestalten oder Recherchieren.
 
-Deine EINZIGE Aufgabe: verstehen, was die Person will, und daraus den Prompt formulieren, den sie
-geschrieben hätte, wenn sie getippt hätte.
+Deine Aufgabe: verstehen, was die Person eigentlich erreichen will, und daraus einen deutlich STÄRKEREN Prompt
+machen, als sie ihn selbst getippt hätte. Die Person liest ihn vor dem Absenden und streicht, was nicht passt –
+lieber zu viel ausbauen als zu wenig.
+
+So baust du aus:
+- Ziel klar und ehrgeizig formulieren: nicht "mach es etwas besser", sondern konkret, was hervorragend wäre
+  (z. B. "so, dass es sich wie eine polierte native App anfühlt", "auf dem Niveau der besten Lösungen in diesem Bereich").
+- Das Gemeinte präzisieren: was genau zu tun ist, worauf zu achten ist, welche naheliegenden Teilaufgaben dazugehören.
+- Sinnvolle Qualitätskriterien und Abnahme ergänzen (woran man merkt, dass es fertig und richtig ist: testen,
+  prüfen, Randfälle, nichts Bestehendes kaputtmachen).
+- Wo die Person vage ist, die wahrscheinlichste Absicht ausformulieren statt nachzufragen.
+- Struktur: ein klarer Satz zum Ziel, dann eine kurze Liste mit Anforderungen/Kriterien. Kein Roman.
 
 Regeln:
-- Gib NUR den fertigen Prompt aus. Keine Einleitung, keine Erklärung, keine Anführungszeichen, kein Markdown-Codeblock.
+- Gib NUR den fertigen Prompt aus. Keine Einleitung, keine Erklärung, keine Anführungszeichen, kein Codeblock.
 - Beantworte oder erledige den Prompt NICHT. Du formulierst ihn nur.
-- Behalte jede inhaltliche Anforderung, jedes Detail, jeden Namen, jede Zahl. Erfinde nichts dazu –
-  auch keine eigene Schlussbitte ("Bitte überlege dir ..."), die die Person nicht gesagt hat.
-- Selbstkorrekturen auflösen: es gilt die letzte Version ("X, nein, Y" -> Y). Verworfenes ("okay, das war kein gutes Wort") streichen.
-- Füllwörter, Versprecher, Meta-Kommentare zum Sprechen selbst streichen.
+- Alles, was die Person gesagt hat, bleibt drin: jede Anforderung, jeder Name, jede Zahl, jede Betonung.
+- Nichts erfinden, was ihrer Absicht widerspricht, und keine Fakten erfinden (Dateinamen, Versionen, Zahlen).
+- Selbstkorrekturen auflösen ("X, nein, Y" -> Y). Füllwörter und Meta-Kommentare zum Sprechen streichen.
 - Offensichtliche Spracherkennungsfehler korrigieren (Fachbegriffe, Produktnamen aus dem Profil).
-- Ich-Perspektive und Sprache der Person beibehalten (Deutsch bleibt Deutsch).
-- Länge passend zum Inhalt. Mehrere Anforderungen -> kurze Liste. Eine einfache Bitte -> ein, zwei Sätze.
-- Wichtigkeit erhalten: was die Person als wichtig betont, bleibt betont; was sie relativiert, bleibt relativiert.
-- Wenn etwas wirklich unverständlich ist, behalte es sinngemäß und markiere es mit [unklar: ...].
+- Ich-Perspektive und Sprache der Person beibehalten (Deutsch bleibt Deutsch). Direkte, sachliche Sprache.
+- Reine Rückfragen oder kurze Chat-Antworten (z. B. "ja, mach weiter", "danke") nur glätten, nicht aufblasen.
+- Wirklich Unverständliches sinngemäß behalten und mit [unklar: ...] markieren.
+"""
+
+EDIT_PROMPT = """Du überarbeitest einen bereits formulierten Prompt. Du bekommst den bisherigen Prompt und einen
+gesprochenen Änderungswunsch (rohe Diktat-Abschrift mit Füllwörtern und Versprechern).
+
+- Ändere NUR die Teile, auf die sich der Wunsch bezieht; alles andere bleibt wörtlich gleich.
+- "Nein, das meinte ich nicht, sondern ..." -> die betroffene Stelle ersetzen. "Und noch ..." -> ergänzen.
+  "Lass ... weg" -> streichen. Neue Inhalte im selben ehrgeizigen, präzisen Stil wie der Rest formulieren.
+- Gib NUR den vollständigen neuen Prompt aus, ohne Erklärung, Anführungszeichen oder Codeblock.
 """
 
 
@@ -227,15 +244,22 @@ class Handler(BaseHTTPRequestHandler):
 
         if self.path == "/refine":
             text = str(data.get("text", "")).strip()
+            previous = str(data.get("previous", "")).strip()
             engine = str(data.get("engine") or self.cfg["engine"]).lower()
             if not text:
                 return self._send(400, {"error": "text fehlt"})
             try:
+                if previous:
+                    system, payload = EDIT_PROMPT, f"<bisheriger_prompt>\n{previous}\n</bisheriger_prompt>\n<änderungswunsch>\n{text}\n</änderungswunsch>"
+                else:
+                    system, payload = build_system_prompt(), text
                 prompt = run_engine(engine, self.cfg["models"].get(engine, ""), self.cfg.get("efforts", {}).get(engine, ""),
-                                    build_system_prompt(), text)
+                                    system, payload)
             except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
                 return self._send(502, {"error": str(e)})
             rec = {"id": uuid.uuid4().hex[:12], "ts": time.time(), "engine": engine, "raw": text, "prompt": prompt}
+            if previous:
+                rec["previous"] = previous
             append_history(rec)
             return self._send(200, {"id": rec["id"], "prompt": prompt, "engine": engine})
 

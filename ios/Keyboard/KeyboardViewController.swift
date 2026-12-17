@@ -10,6 +10,7 @@ final class KeyboardViewController: UIInputViewController {
         super.viewDidLoad()
         model.insert = { [weak self] text in self?.textDocumentProxy.insertText(text) }
         model.deleteBackward = { [weak self] in self?.textDocumentProxy.deleteBackward() }
+        model.contextBefore = { [weak self] in self?.textDocumentProxy.documentContextBeforeInput ?? "" }
         model.nextKeyboard = { [weak self] in self?.advanceToNextInputMode() }
         model.openApp = { [weak self] in self?.openContainingApp(Bridge.recordURL) }
 
@@ -60,10 +61,14 @@ final class KeyboardModel: ObservableObject {
 
     var insert: (String) -> Void = { _ in }
     var deleteBackward: () -> Void = {}
+    var contextBefore: () -> String = { "" }
     var nextKeyboard: () -> Void = {}
     var openApp: () -> Void = {}
 
     private var waitingForPong = false
+    @Published var lastPrompt = UserDefaults.standard.string(forKey: "lastPrompt") ?? "" {
+        didSet { UserDefaults.standard.set(lastPrompt, forKey: "lastPrompt") }
+    }
     private var lastInserted: String {
         get { UserDefaults.standard.string(forKey: "lastInserted") ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: "lastInserted") }
@@ -91,6 +96,18 @@ final class KeyboardModel: ObservableObject {
             Bridge.post(.toggle)
             return
         }
+        Bridge.setEditTarget(nil)
+        startRecording()
+    }
+
+    /// Den zuletzt eingefügten Prompt per Sprache ändern lassen ("nein, ich meinte ...").
+    func editTapped() {
+        guard fullAccess, !lastPrompt.isEmpty, phase == .idle else { return }
+        Bridge.setEditTarget(lastPrompt)
+        startRecording()
+    }
+
+    private func startRecording() {
         // Läuft das Mikro in der App schon? Dann direkt starten, sonst App kurz öffnen.
         waitingForPong = true
         line = "Verbinde …"
@@ -125,8 +142,16 @@ final class KeyboardModel: ObservableObject {
             // Jeden fertigen Prompt genau einmal einfügen, und nur frische (nicht alte vom Vortag).
             if state.id != lastInserted, Date().timeIntervalSince(state.updated) < 120 {
                 lastInserted = state.id
+                if let old = state.replaces, !old.isEmpty {
+                    // Alten Prompt entfernen, sofern er noch direkt vor dem Cursor steht.
+                    let before = contextBefore()
+                    if !before.isEmpty, old.hasSuffix(before) || before.hasSuffix(old) {
+                        for _ in 0..<old.count { deleteBackward() }
+                    }
+                }
                 insert(state.text)
-                line = "Eingefügt. Prüfen und senden."
+                lastPrompt = state.text
+                line = state.replaces == nil ? "Eingefügt. Prüfen und senden – oder „Ändern“." : "Geändert. Prüfen und senden."
             } else {
                 line = "Mikro antippen und reden."
             }
@@ -163,6 +188,20 @@ struct KeyboardView: View {
             }
             .disabled(model.phase == .processing || !model.fullAccess)
             .accessibilityLabel(model.phase == .recording ? "Aufnahme beenden" : "Aufnahme starten")
+            .overlay(alignment: .trailing) {
+                if model.phase == .idle, !model.lastPrompt.isEmpty {
+                    Button(action: model.editTapped) {
+                        Label("Ändern", systemImage: "waveform.badge.mic")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .background(Color(.secondarySystemBackground), in: Capsule())
+                    }
+                    .foregroundStyle(.primary)
+                    .fixedSize()
+                    .offset(x: 140)
+                    .accessibilityLabel("Prompt per Sprache ändern")
+                }
+            }
 
             HStack(spacing: 8) {
                 key(systemImage: "globe", label: "Nächste Tastatur", action: model.nextKeyboard)

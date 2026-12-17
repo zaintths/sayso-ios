@@ -43,8 +43,9 @@ struct RefineResult: Decodable {
 }
 
 enum PromptClient {
-    static func refine(_ text: String) async throws -> RefineResult {
+    static func refine(_ text: String, previous: String? = nil) async throws -> RefineResult {
         var body = ["text": text]
+        if let previous { body["previous"] = previous }
         if !AppSettings.engine.isEmpty { body["engine"] = AppSettings.engine }
         let data = try await send("refine", body: body)
         return try JSONDecoder().decode(RefineResult.self, from: data)
