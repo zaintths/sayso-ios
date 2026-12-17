@@ -87,10 +87,7 @@ struct ContentView: View {
                 }
 
                 Section("Tastatur einrichten (einmal)") {
-                    Button("Einstellungen öffnen") {
-                        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                    }
-                    Text("Dort: Tastaturen → SaySo einschalten → Vollen Zugriff erlauben. Dann in Claude ins Textfeld tippen, Globus-Taste gedrückt halten → SaySo.")
+                    Text("Einstellungen → Allgemein → Tastatur → Tastaturen → Tastatur hinzufügen → SaySo. Dann dort auf SaySo tippen → Vollen Zugriff erlauben. In Claude: Globus-Taste gedrückt halten → SaySo.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
 
