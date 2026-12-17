@@ -24,15 +24,13 @@ jobs:
           body=$(printf '%s' "$ASC_KEY_P8" | tr -d '\r' | sed 's/-----[A-Z ]*-----//g' | tr -d ' \n\t')
           { echo "-----BEGIN PRIVATE KEY-----"; echo "$body" | fold -w 64; echo "-----END PRIVATE KEY-----"; } > "$RUNNER_TEMP/keys/AuthKey.p8"
           openssl pkey -in "$RUNNER_TEMP/keys/AuthKey.p8" -noout || { echo "ASC_KEY_P8 ist kein gültiger Schlüssel (Länge Inhalt: ${#body})"; exit 1; }
-      - name: Archivieren (automatische Signierung)
+      - name: Archivieren (unsigniert, signiert wird beim Export)
         run: |
           xcodebuild archive -project ios/SaySo.xcodeproj -scheme SaySo \
             -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/SaySo.xcarchive" \
-            CODE_SIGN_STYLE=Automatic CURRENT_PROJECT_VERSION=${{ github.run_number }} \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey.p8" \
-            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-            > archive.log 2>&1 || { grep -E "error:|requires a provisioning|No Accounts|not registered" archive.log | sort -u | head -60; exit 1; }
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            > archive.log 2>&1 || { grep -E "error:" archive.log | sort -u | head -60; exit 1; }
       - name: Zu TestFlight hochladen
         run: |
           cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
