@@ -40,7 +40,10 @@ final class RecordingController: ObservableObject {
             guard RecordingController.shared.armed else { return }
             Bridge.post(.pong)
         }
-        Bridge.observe(.toggle) { RecordingController.shared.toggle() }
+        Bridge.observe(.toggle) {
+            guard Bridge.consumeAuthorization() else { return }
+            RecordingController.shared.toggle()
+        }
 
         let center = NotificationCenter.default
         center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { note in

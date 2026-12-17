@@ -74,6 +74,7 @@ final class KeyboardModel: ObservableObject {
         Bridge.observe(.pong) { [weak self] in
             guard let self, self.waitingForPong else { return }
             self.waitingForPong = false
+            Bridge.authorize()
             Bridge.post(.toggle)
         }
     }
@@ -86,6 +87,7 @@ final class KeyboardModel: ObservableObject {
     func micTapped() {
         guard fullAccess else { return }
         if phase == .recording {
+            Bridge.authorize()
             Bridge.post(.toggle)
             return
         }
@@ -98,6 +100,7 @@ final class KeyboardModel: ObservableObject {
             guard self.waitingForPong else { return }
             self.waitingForPong = false
             self.line = "SaySo öffnet sich – danach oben links ◀ zurück und reden."
+            Bridge.authorize()
             self.openApp()
         }
     }

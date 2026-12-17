@@ -40,6 +40,26 @@ enum Bridge {
         post(.changed)
     }
 
+    // Fremde Apps können Darwin-Nachrichten und sayso://-Links auslösen, aber nicht in die App Group schreiben.
+    // Die Tastatur hinterlegt deshalb vor jedem Start/Stopp einen frischen Auftrag; die App handelt nur darauf.
+    private static var requestURL: URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?
+            .appendingPathComponent("request")
+    }
+
+    static func authorize() {
+        if let url = requestURL { try? Data(UUID().uuidString.utf8).write(to: url, options: .atomic) }
+    }
+
+    /// true, wenn die Tastatur in den letzten Sekunden einen Auftrag hinterlegt hat (wird dabei verbraucht).
+    static func consumeAuthorization(maxAge: TimeInterval = 10) -> Bool {
+        guard let url = requestURL,
+              let date = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        else { return false }
+        try? FileManager.default.removeItem(at: url)
+        return Date().timeIntervalSince(date) < maxAge
+    }
+
     static func post(_ signal: Signal) {
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(signal.rawValue as CFString), nil, nil, true)

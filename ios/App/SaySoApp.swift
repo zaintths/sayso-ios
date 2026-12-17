@@ -8,7 +8,7 @@ struct SaySoApp: App {
             ContentView()
                 .onOpenURL { url in
                     // Von der SaySo-Tastatur: Mikro bereit machen und gleich aufnehmen.
-                    guard url.host == "record" else { return }
+                    guard url.host == "record", Bridge.consumeAuthorization(maxAge: 30) else { return }
                     Task { @MainActor in
                         if !Permissions.granted { await Permissions.request() }
                         try? RecordingController.shared.start()
