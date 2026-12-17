@@ -24,30 +24,50 @@ jobs:
           body=$(printf '%s' "$ASC_KEY_P8" | tr -d '\r' | sed 's/-----[A-Z ]*-----//g' | tr -d ' \n\t')
           { echo "-----BEGIN PRIVATE KEY-----"; echo "$body" | fold -w 64; echo "-----END PRIVATE KEY-----"; } > "$RUNNER_TEMP/keys/AuthKey.p8"
           openssl pkey -in "$RUNNER_TEMP/keys/AuthKey.p8" -noout || { echo "ASC_KEY_P8 ist kein gültiger Schlüssel (Länge Inhalt: ${#body})"; exit 1; }
-      - name: Archivieren (unsigniert, signiert wird beim Export)
+      - name: Archivieren (vorläufig ad-hoc signiert, damit die App-Group-Berechtigung drin ist)
         run: |
           xcodebuild archive -project ios/SaySo.xcodeproj -scheme SaySo \
             -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/SaySo.xcarchive" \
             CURRENT_PROJECT_VERSION=${{ github.run_number }} \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            PROVISIONING_PROFILE_SPECIFIER= PROVISIONING_PROFILE_REQUIRED=NO \
             > archive.log 2>&1 || { grep -E "error:" archive.log | sort -u | head -60; exit 1; }
-      - name: Zu TestFlight hochladen
+      - name: Berechtigungen im Archiv prüfen
         run: |
-          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          app="$RUNNER_TEMP/SaySo.xcarchive/Products/Applications/SaySo.app"
+          for b in "$app" "$app/PlugIns/SaySoKeyboard.appex"; do
+            echo "== $b"; codesign -d --entitlements - "$b" 2>/dev/null | tee /dev/stderr | grep -q "group.io.github.zaintths.sayso" \
+              || { echo "App-Group-Berechtigung fehlt in $b"; exit 1; }
+          done
+      - name: Für App Store signieren und prüfen
+        run: |
+          plist() { cat > "$RUNNER_TEMP/$1.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
             <key>method</key><string>app-store-connect</string>
-            <key>destination</key><string>upload</string>
+            <key>destination</key><string>$1</string>
             <key>teamID</key><string>6S7N28CX8W</string>
             <key>signingStyle</key><string>automatic</string>
             <key>manageAppVersionAndBuildNumber</key><false/>
           </dict></plist>
           EOF
+          }
+          plist export; plist upload
+          auth=(-allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey.p8"
+                -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
           xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/SaySo.xcarchive" \
-            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey.p8" \
+            -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$RUNNER_TEMP/export" "${auth[@]}"
+          cd "$RUNNER_TEMP/export" && unzip -q -o SaySo.ipa
+          for b in Payload/SaySo.app Payload/SaySo.app/PlugIns/SaySoKeyboard.appex; do
+            echo "== $b"; codesign -d --entitlements - "$b" 2>/dev/null | tee /dev/stderr | grep -q "group.io.github.zaintths.sayso" \
+              || { echo "App-Group-Berechtigung fehlt nach dem Signieren in $b"; exit 1; }
+          done
+      - name: Zu TestFlight hochladen
+        run: |
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/SaySo.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/upload.plist" -exportPath "$RUNNER_TEMP/upload" \
+            -allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey.p8" \
             -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
       - name: Schlüssel löschen
         if: always()

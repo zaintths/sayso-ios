@@ -7,17 +7,22 @@ settings:
   base:
     DEVELOPMENT_TEAM: 6S7N28CX8W
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "0.2.0"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1"
 targets:
   SaySo:
     type: application
     platform: iOS
-    sources: [App, Shared]
+    sources: [App, Shared, Bridge]
     scheme: {}
     dependencies:
       - target: SaySoWidget
+      - target: SaySoKeyboard
+    entitlements:
+      path: App/SaySo.entitlements
+      properties:
+        com.apple.security.application-groups: [group.io.github.zaintths.sayso]
     info:
       path: App/Info.plist
       properties:
@@ -29,6 +34,9 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         NSSupportsLiveActivities: true
         UIBackgroundModes: [audio]
+        CFBundleURLTypes:
+          - CFBundleURLName: io.github.zaintths.sayso
+            CFBundleURLSchemes: [sayso]
         NSMicrophoneUsageDescription: SaySo nimmt deinen gesprochenen Prompt auf.
         NSSpeechRecognitionUsageDescription: SaySo wandelt deine Aufnahme auf dem iPhone in Text um.
         NSAppTransportSecurity:
@@ -56,3 +64,29 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.zaintths.sayso.widget
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) WIDGET_EXTENSION"
+  SaySoKeyboard:
+    type: app-extension
+    platform: iOS
+    sources: [Keyboard, Bridge]
+    entitlements:
+      path: Keyboard/SaySoKeyboard.entitlements
+      properties:
+        com.apple.security.application-groups: [group.io.github.zaintths.sayso]
+    info:
+      path: Keyboard/Info.plist
+      properties:
+        CFBundleDisplayName: SaySo
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.keyboard-service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).KeyboardViewController
+          NSExtensionAttributes:
+            IsASCIICapable: false
+            PrefersRightToLeft: false
+            PrimaryLanguage: de-DE
+            RequestsOpenAccess: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.zaintths.sayso.keyboard
+        TARGETED_DEVICE_FAMILY: "1"

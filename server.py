@@ -18,6 +18,8 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # kein Konsolenfenster im Autostart
+
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 CONFIG_FILE = ROOT / "config.json"
@@ -74,7 +76,7 @@ def resolve_host(host):
         return host
     for _ in range(30):  # beim Autostart ist Tailscale evtl. noch nicht oben
         try:
-            ip = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=10).stdout.strip()
+            ip = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=10, creationflags=NO_WINDOW).stdout.strip()
             if ip:
                 return ip.splitlines()[0]
         except (OSError, subprocess.SubprocessError):
@@ -119,7 +121,7 @@ def build_system_prompt():
 
 def run_engine(engine, model, system, text):
     def run(cmd, stdin, **kw):
-        p = subprocess.run(cmd, input=stdin, capture_output=True, text=True, encoding="utf-8",
+        p = subprocess.run(cmd, input=stdin, creationflags=NO_WINDOW, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=TIMEOUT_S, cwd=DATA, **kw)
         return p
 
@@ -227,6 +229,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     DATA.mkdir(exist_ok=True)
+    if sys.stdout is None:  # pythonw (Autostart): Ausgaben in eine Log-Datei
+        sys.stdout = sys.stderr = open(DATA / "server.log", "a", encoding="utf-8", buffering=1)
     cfg = load_config()
     Handler.cfg = cfg
     host = resolve_host(cfg["host"])

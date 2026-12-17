@@ -4,7 +4,17 @@ import UIKit
 @main
 struct SaySoApp: App {
     var body: some Scene {
-        WindowGroup { ContentView() }
+        WindowGroup {
+            ContentView()
+                .onOpenURL { url in
+                    // Von der SaySo-Tastatur: Mikro bereit machen und gleich aufnehmen.
+                    guard url.host == "record" else { return }
+                    Task { @MainActor in
+                        if !Permissions.granted { await Permissions.request() }
+                        try? RecordingController.shared.start()
+                    }
+                }
+        }
     }
 }
 
@@ -18,6 +28,14 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             List {
+                if recorder.isRecording {
+                    Section {
+                        Label("Aufnahme läuft. Tippe oben links auf ◀, um zurückzugehen, und rede dort weiter. Gestoppt wird in der Tastatur.",
+                              systemImage: "arrow.uturn.backward")
+                            .font(.headline)
+                    }
+                }
+
                 Section {
                     recordButton
                     if let startError { Text(startError).font(.footnote).foregroundStyle(.red) }
@@ -54,8 +72,30 @@ struct ContentView: View {
                     }
                 }
 
+                Section {
+                    HStack {
+                        Image(systemName: recorder.armed ? "mic.fill" : "mic.slash")
+                            .foregroundStyle(recorder.armed ? Color.orange : Color.secondary)
+                        Text(recorder.armed ? "Mikro bereit" : "Mikro aus")
+                        Spacer()
+                        Button(recorder.armed ? "Ausschalten" : "Bereit machen") {
+                            if recorder.armed { recorder.disarm() } else { try? recorder.arm() }
+                        }
+                    }
+                } footer: {
+                    Text("Solange das Mikro bereit ist (oranger Punkt), startet die SaySo-Tastatur ohne App-Wechsel.")
+                }
+
+                Section("Tastatur einrichten (einmal)") {
+                    Button("Einstellungen öffnen") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                    }
+                    Text("Dort: Tastaturen → SaySo einschalten → Vollen Zugriff erlauben. Dann in Claude ins Textfeld tippen, Globus-Taste gedrückt halten → SaySo.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+
                 Section("So geht's") {
-                    Text("Im Chat Rückseite doppeltippen → sprechen und scrollen → nochmal doppeltippen. Der fertige Prompt liegt dann in der Zwischenablage: ins Chatfeld tippen, einfügen, senden.")
+                    Text("In Claude: Mikro auf der SaySo-Tastatur antippen → reden → nochmal antippen. Der fertige Prompt erscheint im Textfeld – prüfen und selbst senden.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -91,7 +131,7 @@ struct ContentView: View {
                         Text("Wird formuliert …").font(.headline)
                     default:
                         Text("Aufnahme starten").font(.headline)
-                        Text("oder Rückseite doppeltippen").font(.caption).foregroundStyle(.secondary)
+                        Text("oder in Claude über die SaySo-Tastatur").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -159,6 +199,7 @@ struct SettingsView: View {
     @State private var serverURL = AppSettings.serverURL
     @State private var token = AppSettings.token
     @State private var engine = AppSettings.engine
+    @State private var keepMic = AppSettings.keepMicMinutes
     @State private var check: String?
 
     var body: some View {
@@ -180,6 +221,16 @@ struct SettingsView: View {
                         Text("Codex").tag("codex")
                         Text("Gemini").tag("gemini")
                     }
+                }
+                Section {
+                    Picker("Mikro bereit halten", selection: $keepMic) {
+                        Text("10 Minuten").tag(10)
+                        Text("1 Stunde").tag(60)
+                        Text("4 Stunden").tag(240)
+                        Text("Bis ich es ausschalte").tag(0)
+                    }
+                } footer: {
+                    Text("Nach der letzten Aufnahme. Danach öffnet die Tastatur SaySo einmal kurz.")
                 }
                 Section {
                     Button("Verbindung testen") {
@@ -212,5 +263,6 @@ struct SettingsView: View {
         AppSettings.serverURL = serverURL
         AppSettings.token = token
         AppSettings.engine = engine
+        AppSettings.keepMicMinutes = keepMic
     }
 }

@@ -4,7 +4,7 @@ import Security
 import Speech
 
 enum SaySoError: LocalizedError {
-    case busy, recordingFailed, speechUnavailable, noSpeechPermission, emptyTranscript, notConfigured
+    case busy, recordingFailed, speechUnavailable, noPermission, emptyTranscript, notConfigured
     case server(String)
 
     var errorDescription: String? {
@@ -12,7 +12,7 @@ enum SaySoError: LocalizedError {
         case .busy: "Der letzte Prompt wird noch formuliert."
         case .recordingFailed: "Aufnahme konnte nicht starten."
         case .speechUnavailable: "Spracherkennung gerade nicht verfügbar."
-        case .noSpeechPermission: "Spracherkennung ist nicht erlaubt (Einstellungen → SaySo)."
+        case .noPermission: "Mikrofon/Spracherkennung nicht erlaubt – SaySo öffnen und erlauben."
         case .emptyTranscript: "Nichts verstanden – nochmal sprechen."
         case .notConfigured: "Server-Adresse oder Token fehlt (Einstellungen in SaySo)."
         case .server(let message): message
@@ -31,39 +31,6 @@ enum Permissions {
         _ = await AVAudioApplication.requestRecordPermission()
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             SFSpeechRecognizer.requestAuthorization { _ in cont.resume() }
-        }
-    }
-}
-
-// MARK: Transkript (auf dem iPhone)
-
-enum Transcriber {
-    private final class Once { var done = false }
-
-    static func transcribe(_ url: URL) async throws -> String {
-        guard SFSpeechRecognizer.authorizationStatus() == .authorized else { throw SaySoError.noSpeechPermission }
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "de-DE")), recognizer.isAvailable else {
-            throw SaySoError.speechUnavailable
-        }
-        let request = SFSpeechURLRecognitionRequest(url: url)
-        request.shouldReportPartialResults = false
-        request.addsPunctuation = true
-        // On-device: kein 1-Minuten-Limit, nichts verlässt das iPhone.
-        if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
-
-        return try await withCheckedThrowingContinuation { cont in
-            let once = Once()
-            recognizer.recognitionTask(with: request) { result, error in
-                guard !once.done else { return }
-                if let error {
-                    once.done = true
-                    cont.resume(throwing: error)
-                } else if let result, result.isFinal {
-                    once.done = true
-                    let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if text.isEmpty { cont.resume(throwing: SaySoError.emptyTranscript) } else { cont.resume(returning: text) }
-                }
-            }
         }
     }
 }
@@ -122,6 +89,12 @@ enum AppSettings {
     static var engine: String {
         get { UserDefaults.standard.string(forKey: "engine") ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: "engine") }
+    }
+
+    /// Wie lange das Mikrofon nach der letzten Nutzung bereit bleibt (0 = bis zum Ausschalten).
+    static var keepMicMinutes: Int {
+        get { UserDefaults.standard.object(forKey: "keepMicMinutes") as? Int ?? 60 }
+        set { UserDefaults.standard.set(newValue, forKey: "keepMicMinutes") }
     }
 
     static var token: String {
