@@ -169,6 +169,9 @@ def run_engine(engine, model, effort, system, text):
         exe = shutil.which("agy")
         if not exe:
             raise RuntimeError("Antigravity-CLI (agy) nicht gefunden")
+        if exe.lower().endswith((".cmd", ".bat")):
+            # Diktattext steht in argv: bei Batch-Wrappern wäre das Befehlsinjektion.
+            raise RuntimeError("agy muss eine .exe sein, kein .cmd/.bat-Wrapper")
         cmd = [exe, "-p", f"{system}\n\n<diktat>\n{text}\n</diktat>", "--sandbox",
                "--disable-slash-commands", "--print-timeout", f"{TIMEOUT_S - 10}s"]
         if model:
