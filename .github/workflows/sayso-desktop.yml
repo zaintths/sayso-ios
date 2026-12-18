@@ -1,0 +1,68 @@
+name: SaySo Desktop bauen
+
+# Baut SaySo für Windows (.exe) und Mac (.app) und legt beides als Download unter "Releases" ab.
+on:
+  push:
+    paths: ["desktop/**", ".github/workflows/sayso-desktop.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            backend: _win32
+          - os: macos-latest
+            backend: _darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pynput pyinstaller
+
+      - name: Windows-Exe
+        if: runner.os == 'Windows'
+        working-directory: desktop
+        run: |
+          pyinstaller --noconfirm --onefile --windowed --name SaySo `
+            --hidden-import pynput.keyboard._win32 --hidden-import pynput.mouse._win32 sayso_desktop.py
+          Move-Item dist/SaySo.exe ../SaySo-Windows.exe
+
+      - name: Mac-App
+        if: runner.os == 'macOS'
+        working-directory: desktop
+        run: |
+          pyinstaller --noconfirm --windowed --name SaySo --osx-bundle-identifier io.github.zaintths.sayso.desktop \
+            --hidden-import pynput.keyboard._darwin --hidden-import pynput.mouse._darwin sayso_desktop.py
+          plist=dist/SaySo.app/Contents/Info.plist
+          plutil -insert NSAppleEventsUsageDescription -string "SaySo fügt den Prompt in das Programm ein, in dem du warst." "$plist"
+          codesign --force --deep -s - dist/SaySo.app
+          ditto -c -k --keepParent dist/SaySo.app ../SaySo-Mac.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sayso-${{ runner.os }}
+          path: SaySo-*.*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Download-Seite aktualisieren
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "desktop-${{ github.run_number }}" SaySo-Windows.exe SaySo-Mac.zip \
+            --repo "${{ github.repository }}" --target "${{ github.sha }}" --latest \
+            --title "SaySo Desktop (Build ${{ github.run_number }})" \
+            --notes "Windows: SaySo-Windows.exe herunterladen und starten. Mac (Apple-Chip): SaySo-Mac.zip entpacken, SaySo nach Programme ziehen, öffnen. Kürzel: Strg+Shift+Leertaste (Mac: ⌘+Shift+Leertaste)."

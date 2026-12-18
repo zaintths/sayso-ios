@@ -28,19 +28,20 @@ cd voice-prompt; .\start.ps1        # Mac: python3 server.py
 
 ## Laptop / PC: SaySo Desktop (Windows + macOS)
 
-```powershell
-pip install pynput
-python desktop/sayso_desktop.py --install     # Autostart einrichten und starten
-```
+**Download:** [Windows](https://github.com/zaintths/sayso-ios/releases/latest/download/SaySo-Windows.exe) ·
+[Mac mit Apple-Chip](https://github.com/zaintths/sayso-ios/releases/latest/download/SaySo-Mac.zip) – kein Python nötig.
 
-- **Strg+Shift+Leertaste** (Mac: ⌘+Shift+Leertaste) im Chat-Fenster deiner Wahl → kleines SaySo-Fenster,
-  Windows-Spracheingabe startet von selbst (Mac: Diktiertaste drücken). Reden oder Stichworte tippen.
-- **Strg+Enter** (oder Kürzel nochmal) → Prompt wird formuliert. **Enter** → er wird dort eingefügt, wo du warst.
-  **Strg+E** → per Sprache ändern, nur das Gesagte wird angepasst. Abgeschickt wird nie.
-- Chat und Modell oben im Fenster wählbar. Läuft der Server auf demselben Rechner, braucht es keine Einrichtung;
-  sonst fragt es beim ersten Start nach Adresse und Token (gespeichert in `~/.sayso/desktop.json`).
-- Mac: beim ersten Kürzel Bedienungshilfen-Zugriff für Python/Terminal erlauben (sonst kein Kürzel, kein Einfügen).
-- Entfernen: `python desktop/sayso_desktop.py --uninstall`.
+- Starten → beim ersten Mal Server-Adresse (`http://<Tailscale-IP des PCs>:8765`) und Token aus `config.json` eingeben,
+  dann „Mit dem Computer starten?“ bestätigen.
+- **Strg+Shift+Leertaste** (Mac: ⌘+Shift+Leertaste) im Chat-Fenster → SaySo-Fenster, Windows-Spracheingabe startet
+  von selbst (Mac: Diktiertaste). Reden oder Stichworte tippen.
+- **Strg+Enter** → Prompt formulieren. **Enter** → einfügen, wo du warst. **Strg+E** → per Sprache ändern. Abgeschickt wird nie.
+- Chat und Modell oben im Fenster wählbar. Nochmal auf SaySo doppelklicken holt das Fenster nach vorne.
+- Windows: SmartScreen „Weitere Informationen → Trotzdem ausführen“ (App ist nicht signiert).
+- Mac: SaySo nach „Programme“ ziehen; beim ersten Öffnen Systemeinstellungen → Datenschutz & Sicherheit → „Dennoch öffnen“;
+  danach unter Bedienungshilfen und Eingabeüberwachung SaySo erlauben (sonst kein Kürzel, kein Einfügen).
+- Python-Variante statt Download: `pip install pynput` und `python desktop/sayso_desktop.py --install`.
+- Gebaut von GitHub Actions (`sayso-desktop.yml`) bei jeder Änderung in `desktop/`.
 
 ## iPhone-App „SaySo“ (ios/)
 

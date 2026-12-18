@@ -4,8 +4,8 @@ Tastenkürzel → kleines Fenster, die Spracheingabe des Systems startet (Window
 → reden → Strg+Enter: der PC-Server formuliert den Prompt → prüfen, per Sprache ändern (Strg+E)
 → Enter: Prompt wird in das Programm eingefügt, in dem du vorher warst. Abgeschickt wird nie etwas.
 
-Start:      python sayso_desktop.py            (Autostart: --install, entfernen: --uninstall)
-Benötigt:   pip install pynput
+Start:      SaySo.exe / SaySo.app (Download) oder python sayso_desktop.py  (Autostart: --install / --uninstall)
+Benötigt:   nur für die Python-Variante: pip install pynput
 Einstellung: ~/.sayso/desktop.json  {"server": "http://<Tailscale-IP>:8765", "token": "...", "hotkey": "..."}
 """
 import json
@@ -21,7 +21,7 @@ import tkinter as tk
 import urllib.error
 import urllib.request
 from pathlib import Path
-from tkinter import simpledialog, ttk
+from tkinter import messagebox, simpledialog, ttk
 
 from pynput import keyboard
 
@@ -33,6 +33,8 @@ SERVER_CONF = Path(__file__).resolve().parent.parent / "config.json"   # wenn de
 DEFAULT_HOTKEY = "<cmd>+<shift>+<space>" if MAC else "<ctrl>+<shift>+<space>"
 NO_CHAT = "Kein Chat"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+FROZEN = getattr(sys, "frozen", False)        # heruntergeladene App statt Python-Skript
+LOCK_PORT = 47651
 
 
 # ---------- Einstellungen ----------
@@ -53,7 +55,8 @@ def load_settings(root):
         s["token"] = simpledialog.askstring("SaySo", "Token (steht in config.json am PC):", parent=root, show="•") or ""
     s.setdefault("hotkey", DEFAULT_HOTKEY)
     if not s["server"] or not s["token"]:
-        sys.exit("SaySo: Server-Adresse und Token fehlen.")
+        messagebox.showerror("SaySo", "Ohne Server-Adresse und Token geht es nicht.")
+        sys.exit(1)
     CONF_DIR.mkdir(exist_ok=True)
     CONF_FILE.write_text(json.dumps(s, indent=2), encoding="utf-8")
     if not WIN:
@@ -225,6 +228,13 @@ class App:
 
     # --- Ablauf
 
+    def hotkey_label(self):
+        k = self.settings["hotkey"]
+        for a, b in (("<cmd>", "⌘" if MAC else "Win"), ("<ctrl>", "Strg"), ("<shift>", "Shift"),
+                     ("<alt>", "Alt"), ("<space>", "Leertaste")):
+            k = k.replace(a, b)
+        return k
+
     def show(self):
         if self.root.state() == "normal" and self.mode in ("dictate", "change"):
             return self.refine()      # Kürzel nochmal = fertig mit Reden
@@ -237,7 +247,8 @@ class App:
         self.focus.bring_up(self.root)
         self.text.focus_set()
         self.root.after(250, self.focus.start_dictation)
-        self.say("Rede jetzt." + ("" if WIN else "  Diktierfunktion starten (🎤-Taste oder zweimal Fn)."))
+        self.say("Rede jetzt." + ("" if WIN else "  Diktierfunktion starten (🎤-Taste oder zweimal Fn).")
+                 + f"  Nächstes Mal direkt im Chat: {self.hotkey_label()}")
         self.background(self.load_lists)
 
     def hide(self):
@@ -367,49 +378,84 @@ class App:
 
 # ---------- Autostart ----------
 
-def install(remove=False):
-    script = Path(__file__).resolve()
+def launch_command():
+    """Befehl, mit dem SaySo im Hintergrund startet – für die App und für das Skript."""
+    if FROZEN:
+        return [sys.executable, "--background"]
+    py = Path(sys.executable)
     if WIN:
-        startup = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Startup/SaySo Desktop.lnk"
-        if remove:
-            startup.unlink(missing_ok=True)
-            return print("Autostart entfernt.")
-        pyw = Path(sys.executable).with_name("pythonw.exe")
-        ps = (f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{startup}');"
-              f"$s.TargetPath='{pyw}';$s.Arguments='\"{script}\"';$s.WorkingDirectory='{script.parent}';$s.Save()")
-        subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=True)
-        subprocess.Popen([str(pyw), str(script)], creationflags=NO_WINDOW)
-        print("Autostart eingerichtet und SaySo Desktop gestartet.")
+        py = py.with_name("pythonw.exe")
+    return [str(py), str(Path(__file__).resolve()), "--background"]
+
+
+def set_autostart(on):
+    cmd = launch_command()
+    if WIN:
+        link = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Startup/SaySo Desktop.lnk"
+        if not on:
+            return link.unlink(missing_ok=True)
+        args = subprocess.list2cmdline(cmd[1:]).replace("'", "''")
+        ps = (f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{link}');"
+              f"$s.TargetPath='{cmd[0]}';$s.Arguments='{args}';$s.WorkingDirectory='{Path(cmd[0]).parent}';$s.Save()")
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=True, creationflags=NO_WINDOW)
     elif MAC:
         plist = Path.home() / "Library/LaunchAgents/io.github.zaintths.sayso.desktop.plist"
-        if remove:
-            subprocess.run(["launchctl", "unload", str(plist)])
+        if not on:
             plist.unlink(missing_ok=True)
-            return print("Autostart entfernt.")
+            return
         plist.parent.mkdir(parents=True, exist_ok=True)
+        items = "".join(f"<string>{c}</string>" for c in cmd)
         plist.write_text(f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>io.github.zaintths.sayso.desktop</string>
-  <key>ProgramArguments</key><array><string>{sys.executable}</string><string>{script}</string></array>
+  <key>ProgramArguments</key><array>{items}</array>
   <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><false/>
 </dict></plist>
 """, encoding="utf-8")
-        subprocess.run(["launchctl", "load", str(plist)])
-        print("Autostart eingerichtet. Beim ersten Kürzel fragt macOS nach Bedienungshilfen-Zugriff: erlauben.")
+
+
+def single_instance():
+    """Läuft SaySo schon, holt ein zweiter Start nur dessen Fenster nach vorne."""
+    lock = socket.socket()
+    try:
+        lock.bind(("127.0.0.1", LOCK_PORT))
+    except OSError:
+        try:
+            socket.create_connection(("127.0.0.1", LOCK_PORT), timeout=2).close()
+        except OSError:
+            pass
+        sys.exit(0)
+    lock.listen()
+    return lock
 
 
 def main():
     if "--install" in sys.argv or "--uninstall" in sys.argv:
-        return install(remove="--uninstall" in sys.argv)
-    lock = socket.socket()
-    try:
-        lock.bind(("127.0.0.1", 47651))   # nur eine Instanz
-    except OSError:
-        sys.exit("SaySo Desktop läuft schon.")
+        on = "--install" in sys.argv
+        set_autostart(on)
+        if on:
+            subprocess.Popen(launch_command(), creationflags=NO_WINDOW)
+        return print("Autostart " + ("eingerichtet, SaySo läuft." if on else "entfernt."))
+    lock = single_instance()
     app = App()
-    print(f"SaySo Desktop bereit – Kürzel: {app.settings['hotkey']}")
+
+    def wake():
+        while True:
+            lock.accept()[0].close()
+            app.events.put(("hotkey", None))
+    threading.Thread(target=wake, daemon=True).start()
+
+    if "autostart" not in app.settings:
+        app.settings["autostart"] = messagebox.askyesno(
+            "SaySo", "SaySo mit dem Computer starten?\n(Kürzel: " + app.hotkey_label() + ")")
+        try:
+            set_autostart(app.settings["autostart"])
+        except (OSError, subprocess.SubprocessError) as e:
+            messagebox.showwarning("SaySo", f"Autostart ging nicht: {e}")
+        CONF_FILE.write_text(json.dumps(app.settings, indent=2), encoding="utf-8")
+    if "--background" not in sys.argv:
+        app.events.put(("hotkey", None))      # von Hand gestartet: Fenster zeigen
     app.root.mainloop()
 
 
