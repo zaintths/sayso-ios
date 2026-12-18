@@ -260,13 +260,17 @@ final class RecordingController: ObservableObject {
         runID = rid
         processing = Task {
             do {
-                let result = try await PromptClient.refine("", rid: rid, next: true)
+                let live = LiveWriter(run: rid, replaces: nil)
+                let result = try await PromptClient.refineStream("", rid: rid, next: true) { text in
+                    guard RecordingController.shared.runID == rid else { return }
+                    live.update(text)
+                }
                 guard runID == rid else { return }
                 runID = nil
                 UIPasteboard.general.string = result.prompt
                 History.shared.add(.init(id: result.id, date: Date(), raw: "Nächster Schritt", prompt: result.prompt, final: nil))
                 status = .idle
-                Bridge.write(.done, text: result.prompt, id: result.id, chatName: result.chatName)
+                Bridge.write(.done, text: result.prompt, id: result.id, chatName: result.chatName, run: rid)
             } catch {
                 guard runID == rid else { return }
                 runID = nil
@@ -277,8 +281,8 @@ final class RecordingController: ObservableObject {
     }
 
     private func process(activity current: Activity<PromptActivityAttributes>?, rid: String) async {
-        // Kurz auf das finale Transkript warten (meist < 1 s), sonst das letzte Zwischenergebnis nehmen.
-        for _ in 0..<25 where !gotFinal { try? await Task.sleep(for: .milliseconds(100)) }
+        // Kurz auf das finale Transkript warten (meist < 0,5 s), sonst das letzte Zwischenergebnis nehmen.
+        for _ in 0..<30 where !gotFinal { try? await Task.sleep(for: .milliseconds(50)) }
         guard runID == rid else { return }
         task?.cancel()
         task = nil
@@ -286,13 +290,18 @@ final class RecordingController: ObservableObject {
         let raw = partial.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             guard !raw.isEmpty else { throw SaySoError.emptyTranscript }
-            let result = try await PromptClient.refine(raw, previous: editing, rid: rid)
+            let edit = editing
+            let live = LiveWriter(run: rid, replaces: edit)
+            let result = try await PromptClient.refineStream(raw, previous: edit, rid: rid) { text in
+                guard RecordingController.shared.runID == rid else { return }
+                live.update(text)
+            }
             guard runID == rid else { return }   // inzwischen abgebrochen: verwerfen
             runID = nil
             UIPasteboard.general.string = result.prompt
             History.shared.add(.init(id: result.id, date: Date(), raw: raw, prompt: result.prompt, final: nil))
             status = .idle
-            Bridge.write(.done, text: result.prompt, id: result.id, replaces: editing, chatName: result.chatName)
+            Bridge.write(.done, text: result.prompt, id: result.id, replaces: editing, chatName: result.chatName, run: rid)
             update(.done, text: result.prompt, on: current)
         } catch {
             guard runID == rid else { return }
@@ -332,6 +341,25 @@ final class RecordingController: ObservableObject {
         if activity?.id == target.id { activity = nil }
         let policy: ActivityUIDismissalPolicy = immediately ? .immediate : .after(.now.addingTimeInterval(60))
         Task { await target.end(nil, dismissalPolicy: policy) }
+    }
+}
+
+/// Gibt den live geschriebenen Prompt an die Tastatur weiter (höchstens ~8× pro Sekunde, das reicht fürs Auge).
+@MainActor
+final class LiveWriter {
+    private let run: String
+    private let replaces: String?
+    private var last = Date.distantPast
+
+    init(run: String, replaces: String?) {
+        self.run = run
+        self.replaces = replaces
+    }
+
+    func update(_ text: String) {
+        guard Date().timeIntervalSince(last) > 0.12 else { return }
+        last = Date()
+        Bridge.write(.processing, replaces: replaces, stream: text, run: run)
     }
 }
 

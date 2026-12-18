@@ -103,6 +103,37 @@ class Api:
             raise RuntimeError("PC-Server nicht erreichbar – läuft er, ist Tailscale an?") from None
 
 
+    def stream(self, path, body, on_text, timeout=150):
+        """Wie call, aber der Server schickt den Prompt Wort für Wort; on_text bekommt den bisherigen Text."""
+        req = urllib.request.Request(self.base + path, headers={"X-Token": self.token},
+                                     data=json.dumps({**body, "stream": True}).encode("utf-8"))
+        req.add_header("Content-Type", "application/json; charset=utf-8")
+        text = ""
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                for line in r:
+                    try:
+                        e = json.loads(line.decode("utf-8"))
+                    except ValueError:
+                        continue
+                    if "error" in e:
+                        raise RuntimeError(e["error"])
+                    if "delta" in e:
+                        text += e["delta"]
+                        on_text(text.lstrip())
+                    elif e.get("done"):
+                        return e
+        except urllib.error.HTTPError as e:
+            try:
+                msg = json.loads(e.read().decode("utf-8")).get("error", "")
+            except ValueError:
+                msg = ""
+            raise RuntimeError(msg or f"Server-Fehler {e.code}") from None
+        except (urllib.error.URLError, TimeoutError, OSError):
+            raise RuntimeError("PC-Server nicht erreichbar – läuft er, ist Tailscale an?") from None
+        raise RuntimeError("Verbindung zum PC abgebrochen.")
+
+
 # ---------- Fokus & Einfügen (je Betriebssystem) ----------
 
 class Focus:
@@ -297,13 +328,15 @@ class App:
         elif self.mode == "change" and self.previous:
             body["previous"] = self.previous
         self.pending = rid
+        self.spoken = self.text.get("1.0", "end").strip()   # bei Fehler wiederherstellen
         self.say("Überlege den nächsten Schritt …" if next_step else "Formuliere …")
         for b in (self.btn_refine, self.btn_next):
             b.state(["disabled"])
 
         def run():
             try:
-                self.events.put(("result", (rid, self.api.call("/refine", body))))
+                result = self.api.stream("/refine", body, lambda t: self.events.put(("live", (rid, t))))
+                self.events.put(("result", (rid, result)))
             except RuntimeError as e:
                 self.events.put(("failed", (rid, str(e))))
         threading.Thread(target=run, daemon=True).start()
@@ -382,6 +415,12 @@ class App:
                 kind, data = self.events.get_nowait()
                 if kind == "hotkey":
                     self.show()
+                elif kind == "live":
+                    rid, text = data
+                    if rid == self.pending:        # Prompt erscheint, während er geschrieben wird
+                        self.text.delete("1.0", "end")
+                        self.text.insert("1.0", text)
+                        self.text.see("end")
                 elif kind in ("result", "failed"):
                     rid, data = data
                     if rid != self.pending:
@@ -389,6 +428,8 @@ class App:
                     self.pending = None
                     self.btn_next.state(["!disabled"])
                     if kind == "failed":
+                        self.text.delete("1.0", "end")
+                        self.text.insert("1.0", self.spoken)
                         self.say(data, error=True)
                         if self.mode != "result":
                             self.btn_refine.state(["!disabled"])

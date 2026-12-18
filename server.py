@@ -528,6 +528,21 @@ def current_selection(cfg):
     return {"engine": e, "model": cfg.get("models", {}).get(e, ""), "effort": cfg.get("efforts", {}).get(e, "")}
 
 
+def prewarm(cfg):
+    """Formulieren und Ändern mit dem gewählten Claude-Modell vorab starten (im Hintergrund)."""
+    if cfg.get("engine") != "claude":
+        return
+    model, effort = cfg["models"].get("claude", ""), cfg.get("efforts", {}).get("claude", "")
+
+    def work():
+        try:
+            CLAUDE.warm(build_system_prompt() + NEXT_RULES, model, effort)
+            CLAUDE.warm(EDIT_PROMPT, model, effort)
+        except OSError as e:
+            print("Vorstart fehlgeschlagen:", e)
+    threading.Thread(target=work, daemon=True).start()
+
+
 def select_model(cfg, engine, model, effort):
     eng = next((x for x in discover_engines() if x["id"] == engine), None)
     if not eng:
@@ -546,22 +561,136 @@ def select_model(cfg, engine, model, effort):
     return current_selection(cfg)
 
 
-def run_engine(engine, model, effort, system, text):
+class Cancelled(Exception):
+    pass
+
+
+class ClaudePool:
+    """Hält pro (Systemprompt, Modell, Stufe) einen fertig gestarteten claude-Prozess bereit.
+    Spart den Programmstart (~1,5 s bis zum ersten Wort). Der Prozess wartet im stream-json-Modus auf genau
+    eine Nachricht und wird danach beendet; ein frischer steht dann schon wieder bereit."""
+    MAX_AGE_S = 600
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.ready = {}           # key -> (Popen, gestartet)
+
+    @staticmethod
+    def spawn(system, model, effort):
+        cmd = ["claude", "-p", "--setting-sources", "", "--strict-mcp-config", "--tools", "",
+               "--no-session-persistence", "--system-prompt", system,
+               "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+               "--include-partial-messages"]
+        if model:
+            cmd += ["--model", model]
+        if effort:
+            cmd += ["--effort", effort]
+        return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW, cwd=DATA)
+
+    def take(self, system, model, effort, warm):
+        key = (system, model, effort)
+        with self.lock:
+            proc, born = self.ready.pop(key, (None, 0))
+        if proc is None or proc.poll() is not None or time.time() - born > self.MAX_AGE_S:
+            if proc is not None:
+                proc.kill()
+            proc = self.spawn(system, model, effort)
+        if warm:
+            threading.Thread(target=self.refill, args=(key,), daemon=True).start()
+        return proc
+
+    def refill(self, key):
+        proc = self.spawn(*key)
+        with self.lock:
+            old = [self.ready.pop(key, None)]
+            self.ready[key] = (proc, time.time())
+            while len(self.ready) > 3:           # Formulieren, Ändern, evtl. altes Modell – mehr nicht
+                oldest = min(self.ready, key=lambda k: self.ready[k][1])
+                old.append(self.ready.pop(oldest))
+        for o in old:
+            if o:
+                o[0].kill()
+
+    def keep_fresh(self):
+        """Hintergrund: bereitstehende Prozesse vor Ablauf ersetzen, damit nie ein kalter Start nötig ist."""
+        while True:
+            time.sleep(60)
+            with self.lock:
+                stale = [k for k, (p, born) in self.ready.items()
+                         if p.poll() is not None or time.time() - born > self.MAX_AGE_S - 90]
+            for k in stale:
+                try:
+                    self.refill(k)
+                except OSError:
+                    pass
+
+    def warm(self, system, model, effort):
+        key = (system, model, effort)
+        with self.lock:
+            if key in self.ready and self.ready[key][0].poll() is None:
+                return
+        self.refill(key)
+
+
+CLAUDE = ClaudePool()
+
+
+def run_claude(system, model, effort, text, on_delta=None, warm=False):
+    proc = CLAUDE.take(system, model, effort, warm)
+    killer = threading.Timer(TIMEOUT_S, proc.kill)
+    killer.start()
+    out, result, error = [], None, None
+    try:
+        proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n")
+        proc.stdin.flush()
+        for line in proc.stdout:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if e.get("type") == "stream_event":
+                ev = e.get("event", {})
+                d = ev.get("delta", {}) if ev.get("type") == "content_block_delta" else {}
+                if d.get("type") == "text_delta":
+                    out.append(d["text"])
+                    if on_delta:
+                        on_delta(d["text"])
+            elif e.get("type") == "result":
+                result = e.get("result") or "".join(out)
+                if e.get("is_error"):
+                    error = result
+                break                       # fertig: nicht auf das Prozessende warten
+    except Cancelled:
+        proc.kill()
+        raise
+    except (OSError, ValueError) as e:
+        error = str(e)
+    finally:
+        killer.cancel()
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+    if result is None or error:
+        if proc.poll() is None:
+            proc.kill()
+        err = error or (proc.stderr.read() or "").strip()[-500:] or "keine Antwort"
+        raise RuntimeError(f"claude fehlgeschlagen: {err}")
+    threading.Thread(target=proc.wait, daemon=True).start()   # Prozess endet selbst; nicht blockieren
+    return result.strip()
+
+
+def run_engine(engine, model, effort, system, text, on_delta=None, warm=False):
+    if engine == "claude":
+        return run_claude(system, model, effort, text, on_delta, warm)
+
     def run(cmd, stdin, **kw):
         p = subprocess.run(cmd, input=stdin, creationflags=NO_WINDOW, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=TIMEOUT_S, cwd=DATA, **kw)
         return p
 
-    if engine == "claude":
-        cmd = ["claude", "-p", "--setting-sources", "", "--strict-mcp-config", "--tools", "",
-               "--no-session-persistence", "--system-prompt", system]
-        if model:
-            cmd += ["--model", model]
-        if effort:
-            cmd += ["--effort", effort]
-        p = run(cmd, text)
-        out = p.stdout
-    elif engine == "codex":
+    if engine == "codex":
         exe = find_codex()
         if not exe:
             raise RuntimeError("codex CLI nicht gefunden")
@@ -595,6 +724,8 @@ def run_engine(engine, model, effort, system, text):
     out = out.strip()
     if p.returncode != 0 or not out:
         raise RuntimeError(f"{engine} fehlgeschlagen: {(p.stderr or p.stdout).strip()[-500:]}")
+    if on_delta:
+        on_delta(out)
     return out
 
 
@@ -608,6 +739,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _stream_start(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.close_connection = True
+
+    def _stream_line(self, obj):
+        self.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+        self.wfile.flush()
 
     def _authorized(self):
         return hmac.compare_digest(self.headers.get("X-Token", ""), self.cfg["token"])
@@ -673,12 +815,41 @@ class Handler(BaseHTTPRequestHandler):
                         parts.append("<modus>nächster Schritt</modus>")
                     parts.append(f"<diktat>\n{text or '(nichts diktiert)'}\n</diktat>")
                     payload = "\n".join(parts) if len(parts) > 1 else text
-                prompt = run_engine(engine, self.cfg["models"].get(engine, ""), self.cfg.get("efforts", {}).get(engine, ""),
-                                    system, payload)
-            except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
+            except (RuntimeError, ValueError, OSError) as e:
                 return self._send(502, {"error": str(e)})
+
+            # stream=true: Text Wort für Wort schicken (der Client fügt ihn sofort ein), am Ende das fertige Ergebnis.
+            stream = bool(data.get("stream"))
+            if stream:
+                self._stream_start()
+
+            def on_delta(chunk):
+                if rid and rid in CANCELLED:
+                    raise Cancelled()
+                if stream:
+                    try:
+                        self._stream_line({"delta": chunk})
+                    except OSError:
+                        raise Cancelled() from None   # Handy hat die Verbindung getrennt
+
+            def fail(code, message):
+                if stream:
+                    try:
+                        self._stream_line({"error": message})
+                    except OSError:
+                        pass
+                    return None
+                return self._send(code, {"error": message})
+
+            try:
+                prompt = run_engine(engine, self.cfg["models"].get(engine, ""), self.cfg.get("efforts", {}).get(engine, ""),
+                                    system, payload, on_delta=on_delta, warm=True)
+            except Cancelled:
+                return fail(409, "abgebrochen")
+            except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
+                return fail(502, str(e))
             if rid and rid in CANCELLED:                      # unterwegs abgebrochen: nichts speichern
-                return self._send(409, {"error": "abgebrochen"})
+                return fail(409, "abgebrochen")
             rec = {"id": uuid.uuid4().hex[:12], "ts": time.time(), "engine": engine, "raw": text, "prompt": prompt}
             if previous:
                 rec["previous"] = previous
@@ -693,7 +864,14 @@ class Handler(BaseHTTPRequestHandler):
             if not previous:
                 after_refine_async(self.cfg, slug, prompt, rid)
             name = (read_chat(slug) or [""])[0] if slug else ""
-            return self._send(200, {"id": rec["id"], "prompt": prompt, "engine": engine, "chat": slug, "chatName": name})
+            result = {"id": rec["id"], "prompt": prompt, "engine": engine, "chat": slug, "chatName": name}
+            if stream:
+                try:
+                    self._stream_line({"done": True, **result})
+                except OSError:
+                    pass
+                return None
+            return self._send(200, result)
 
         if self.path == "/cancel":
             forget_request(str(data.get("rid", ""))[:64])
@@ -705,6 +883,7 @@ class Handler(BaseHTTPRequestHandler):
                                    str(data.get("effort", "")))
             except ValueError as e:
                 return self._send(400, {"error": str(e)})
+            prewarm(self.cfg)
             return self._send(200, {"engines": discover_engines(), "current": cur})
 
         if self.path == "/chat":
@@ -723,6 +902,7 @@ class Handler(BaseHTTPRequestHandler):
             if not rid or not final:
                 return self._send(400, {"error": "id und final nötig"})
             append_history({"id": rid, "final": final})
+            prewarm(self.cfg)                    # neue Beispiele = neuer Systemprompt: gleich vorstarten
             return self._send(200, {"ok": True})
 
         self._send(404, {"error": "not found"})
@@ -740,6 +920,8 @@ def main():
     host = resolve_host(cfg["host"])
     srv = ThreadingHTTPServer((host, int(cfg["port"])), Handler)
     threading.Thread(target=chat_watcher, args=(cfg,), daemon=True).start()
+    threading.Thread(target=CLAUDE.keep_fresh, daemon=True).start()
+    prewarm(cfg)
     print(f"Voice-Prompt läuft auf http://{host}:{cfg['port']}  (Engine: {cfg['engine']})")
     srv.serve_forever()
 

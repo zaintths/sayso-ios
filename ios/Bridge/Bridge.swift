@@ -22,6 +22,8 @@ enum Bridge {
         var updated = Date.distantPast
         var replaces: String?   // bei "Ändern": der alte Prompt, den die Tastatur ersetzen soll
         var chatName: String?   // Chat, dem der PC den Prompt zugeordnet hat
+        var stream: String?     // beim Formulieren: der bisher geschriebene Prompt (wird live eingefügt)
+        var run: String?        // Kennung des Formulier-Laufs (verbindet Live-Text und Ergebnis)
     }
 
     private static var fileURL: URL? {
@@ -36,8 +38,9 @@ enum Bridge {
     }
 
     static func write(_ phase: State.Phase, text: String = "", id: String = "", replaces: String? = nil,
-                      chatName: String? = nil) {
-        let state = State(phase: phase, text: text, id: id, updated: Date(), replaces: replaces, chatName: chatName)
+                      chatName: String? = nil, stream: String? = nil, run: String? = nil) {
+        let state = State(phase: phase, text: text, id: id, updated: Date(), replaces: replaces, chatName: chatName,
+                          stream: stream, run: run)
         if let url = fileURL, let data = try? JSONEncoder().encode(state) {
             try? data.write(to: url, options: .atomic)
         }
@@ -72,10 +75,41 @@ enum Bridge {
     struct Prompt: Decodable { let id: String; let prompt: String; let chatName: String? }
 
     /// "Nächster Schritt": der PC leitet aus dem Kontext des Chats den nächsten Prompt ab (ohne Diktat).
-    static func nextStep(chat: String?, rid: String) async throws -> Prompt {
+    static func nextStep(chat: String?, rid: String, onText: @escaping @MainActor (String) -> Void) async throws -> Prompt {
+        guard let d = shared, let base = d.string(forKey: "serverURL"),
+              let token = d.string(forKey: "token"), !token.isEmpty else { throw URLError(.userAuthenticationRequired) }
         var body = ["mode": "next", "text": "", "rid": rid]
         if let chat, !chat.isEmpty { body["chat"] = chat }
-        return try JSONDecoder().decode(Prompt.self, from: await call("refine", body: body, timeout: 150))
+        return try await stream(base: base, token: token, body: body, onText: onText)
+    }
+
+    /// /refine mit Live-Text: `onText` bekommt laufend den bisher geschriebenen Prompt, am Ende kommt das Ergebnis.
+    static func stream(base: String, token: String, body: [String: String],
+                       onText: @escaping @MainActor (String) -> Void) async throws -> Prompt {
+        guard let url = URL(string: base)?.appendingPathComponent("refine") else { throw URLError(.badURL) }
+        var req = URLRequest(url: url, timeoutInterval: 150)
+        req.httpMethod = "POST"
+        req.setValue(token, forHTTPHeaderField: "X-Token")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var payload = body
+        payload["stream"] = "true"
+        req.httpBody = try JSONEncoder().encode(payload)
+        let (bytes, response) = try await URLSession.shared.bytes(for: req)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        var text = ""
+        for try await line in bytes.lines {
+            guard let data = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            if let message = obj["error"] as? String { throw ServerError(errorDescription: message) }
+            if let delta = obj["delta"] as? String {
+                text += delta
+                let shown = String(text.drop { $0.isWhitespace })
+                if !shown.isEmpty { await onText(shown) }
+            } else if obj["done"] != nil {
+                return try JSONDecoder().decode(Prompt.self, from: data)
+            }
+        }
+        throw ServerError(errorDescription: code == 200 ? "Verbindung zum PC abgebrochen." : "PC antwortet mit \(code).")
     }
 
     /// Abgebrochen: der PC verwirft das Ergebnis und löscht jede Spur.

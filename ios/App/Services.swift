@@ -68,6 +68,21 @@ enum PromptClient {
         return try JSONDecoder().decode(RefineResult.self, from: data)
     }
 
+    /// Wie `refine`, aber der Prompt kommt Wort für Wort (`onText` = bisheriger Text).
+    static func refineStream(_ text: String, previous: String? = nil, rid: String, next: Bool = false,
+                             onText: @escaping @MainActor (String) -> Void) async throws -> RefineResult {
+        guard URL(string: AppSettings.serverURL) != nil, !AppSettings.token.isEmpty else { throw SaySoError.notConfigured }
+        var body = ["text": text, "rid": rid]
+        if let previous { body["previous"] = previous }
+        if next { body["mode"] = "next" }
+        do {
+            let p = try await Bridge.stream(base: AppSettings.serverURL, token: AppSettings.token, body: body, onText: onText)
+            return RefineResult(id: p.id, prompt: p.prompt, chatName: p.chatName)
+        } catch let e as Bridge.ServerError {
+            throw SaySoError.server(e.errorDescription ?? "Fehler am PC")
+        }
+    }
+
     /// Abgebrochen: der PC verwirft das Ergebnis und löscht jede Spur.
     static func cancel(rid: String) async {
         _ = try? await send("cancel", body: ["rid": rid])

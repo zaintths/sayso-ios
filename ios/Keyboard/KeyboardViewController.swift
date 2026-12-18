@@ -104,6 +104,16 @@ final class KeyboardModel: ObservableObject {
     private var nextRID: String?            // laufender "Nächster Schritt" (direkt vom PC, ohne App)
     private var nextTask: Task<Void, Never>?
     private var cancelledAt = Date.distantPast
+    // Live-Einfügen: welcher Lauf gerade geschrieben wird und was davon schon im Textfeld steht.
+    // Gespeichert, damit eine neu geladene Tastatur nichts doppelt einfügt.
+    private var streamRun: String {
+        get { UserDefaults.standard.string(forKey: "streamRun") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "streamRun") }
+    }
+    private var streamed: String {
+        get { UserDefaults.standard.string(forKey: "streamed") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "streamed") }
+    }
     @Published var lastPrompt = UserDefaults.standard.string(forKey: "lastPrompt") ?? "" {
         didSet { UserDefaults.standard.set(lastPrompt, forKey: "lastPrompt") }
     }
@@ -178,6 +188,7 @@ final class KeyboardModel: ObservableObject {
             Bridge.post(.cancel)
         }
         waitingForPong = false
+        removeStreamed()
         cancelledAt = Date()
         phase = .idle
         line = "Abgebrochen."
@@ -192,10 +203,16 @@ final class KeyboardModel: ObservableObject {
         line = "Überlege den nächsten Schritt für „\(chatName)“ …"
         nextTask = Task {
             do {
-                let r = try await Bridge.nextStep(chat: activeChat, rid: rid)
+                let r = try await Bridge.nextStep(chat: activeChat, rid: rid) { [weak self] text in
+                    guard let self, self.nextRID == rid else { return }
+                    self.applyStream(run: rid, text: text, replaces: nil)
+                    self.line = "Schreibe …"
+                }
                 guard nextRID == rid else { return }      // abgebrochen
                 nextRID = nil
-                insert(r.prompt)
+                if streamRun == rid { reconcile(to: r.prompt) } else { insert(r.prompt) }
+                streamRun = ""
+                streamed = ""
                 lastPrompt = r.prompt
                 if let name = r.chatName, !name.isEmpty { chatName = name }
                 phase = .idle
@@ -203,6 +220,7 @@ final class KeyboardModel: ObservableObject {
             } catch {
                 guard nextRID == rid else { return }
                 nextRID = nil
+                removeStreamed()
                 phase = .idle
                 line = error.localizedDescription
             }
@@ -231,6 +249,40 @@ final class KeyboardModel: ObservableObject {
         }
     }
 
+    /// Neuer Live-Text: bei einem neuen Lauf ggf. erst den alten Prompt entfernen ("Ändern"), dann angleichen.
+    private func applyStream(run: String, text: String, replaces: String?) {
+        if run != streamRun {
+            streamRun = run
+            streamed = ""
+            if let old = replaces, !old.isEmpty { removeBeforeCursor(old) }
+        }
+        reconcile(to: text)
+    }
+
+    /// Textfeld vom bisher eingefügten auf `target` bringen: gemeinsamen Anfang behalten, Rest ersetzen.
+    private func reconcile(to target: String) {
+        let have = Array(streamed), want = Array(target)
+        var common = 0
+        while common < have.count, common < want.count, have[common] == want[common] { common += 1 }
+        for _ in 0..<(have.count - common) { deleteBackward() }
+        if common < want.count { insert(String(want[common...])) }
+        streamed = target
+    }
+
+    private func removeStreamed() {
+        guard !streamRun.isEmpty else { return }
+        if !streamed.isEmpty { removeBeforeCursor(streamed) }
+        streamRun = ""
+        streamed = ""
+    }
+
+    /// Text nur löschen, wenn er noch direkt vor dem Cursor steht.
+    private func removeBeforeCursor(_ text: String) {
+        let before = contextBefore()
+        guard !before.isEmpty, text.hasSuffix(before) || before.hasSuffix(text) else { return }
+        for _ in 0..<text.count { deleteBackward() }
+    }
+
     private func refresh() {
         guard nextRID == nil else { return }      // "Nächster Schritt" läuft gerade in der Tastatur selbst
         guard fullAccess else {
@@ -241,13 +293,32 @@ final class KeyboardModel: ObservableObject {
         phase = state.phase
         switch state.phase {
         case .idle:
+            removeStreamed()                      // abgebrochen: halb geschriebenen Prompt wieder entfernen
             line = "Mikro antippen und reden."
         case .recording:
             line = state.text.isEmpty ? "Ich höre zu …" : "… " + String(state.text.suffix(90))
         case .processing:
-            line = "Formuliere den Prompt …"
+            if let run = state.run, let text = state.stream, !text.isEmpty, Date().timeIntervalSince(state.updated) < 60 {
+                applyStream(run: run, text: text, replaces: state.replaces)
+                line = "Schreibe …"
+            } else {
+                line = "Formuliere den Prompt …"
+            }
         case .failed:
+            removeStreamed()
             line = state.text
+        case .done where state.run != nil && state.run == streamRun:
+            // Live eingefügt: nur noch auf die Endfassung angleichen (meist nichts zu tun).
+            if state.id != lastInserted {
+                lastInserted = state.id
+                reconcile(to: state.text)
+                lastPrompt = state.text
+                if let name = state.chatName { chatName = name }
+                line = state.replaces == nil ? "Eingefügt. Prüfen und senden – oder „Ändern“." : "Geändert. Prüfen und senden."
+            }
+            streamRun = ""
+            streamed = ""
+            phase = .idle
         case .done:
             // Jeden fertigen Prompt genau einmal einfügen, und nur frische (nicht alte vom Vortag).
             if abs(state.updated.timeIntervalSince(cancelledAt)) < 3 {
