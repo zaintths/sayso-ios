@@ -126,11 +126,11 @@ struct TypingView: View {
 
     var body: some View {
         let rows = typer.layer == .letters ? letters : typer.layer == .numbers ? numbers : symbols
-        VStack(spacing: 9) {
+        VStack(spacing: 11) {
             topBar
             row(rows[0])
             row(rows[1])
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 if typer.layer == .letters {
                     special(systemImage: typer.shift == .locked ? "capslock.fill" : typer.upper ? "shift.fill" : "shift",
                             label: "Umschalt", action: typer.shiftTapped)
@@ -144,22 +144,22 @@ struct TypingView: View {
                 Spacer(minLength: 2)
                 DeleteKey(action: typer.delete)
             }
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 special(text: typer.layer == .letters ? "123" : "ABC", label: "Zahlen und Buchstaben wechseln") {
                     typer.layer = typer.layer == .letters ? .numbers : .letters
                 }
                 special(systemImage: "globe", label: "Nächste Tastatur", action: model.nextKeyboard)
                 Button { typer.space() } label: {
-                    Text("Leerzeichen").font(.callout).frame(maxWidth: .infinity, minHeight: 44)
-                        .background(Color(.systemBackground).opacity(0.9), in: RoundedRectangle(cornerRadius: 6))
+                    Text("Leerzeichen").font(.callout).frame(maxWidth: .infinity, minHeight: 42)
+                        .keyFace()
                 }
                 .foregroundStyle(.primary)
                 .accessibilityLabel("Leerzeichen")
                 special(systemImage: "return", label: "Zeilenumbruch", action: typer.returnKey)
             }
         }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 7)
     }
 
     /// Oben: Chat, zwei Wortvorschläge, Mikro (wechselt zur SaySo-Ansicht und nimmt gleich auf).
@@ -183,7 +183,7 @@ struct TypingView: View {
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 58, height: 34)
-                    .background(Color.accentColor, in: Capsule())
+                    .background(Color(.systemRed), in: Capsule())
             }
             .disabled(!model.fullAccess)
             .accessibilityLabel("Diktieren mit SaySo")
@@ -192,13 +192,13 @@ struct TypingView: View {
     }
 
     private func row(_ keys: [String]) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 6) {
             ForEach(keys, id: \.self) { k in
                 Button { typer.tap(k) } label: {
                     Text(typer.upper && typer.layer == .letters ? k.uppercased() : k)
                         .font(.title3)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(Color(.systemBackground).opacity(0.9), in: RoundedRectangle(cornerRadius: 6))
+                        .frame(maxWidth: .infinity, minHeight: 42)
+                        .keyFace()
                 }
                 .foregroundStyle(.primary)
             }
@@ -211,8 +211,8 @@ struct TypingView: View {
             Group {
                 if let systemImage { Image(systemName: systemImage) } else { Text(text ?? "").font(.callout) }
             }
-            .frame(width: 44, height: 44)
-            .background(Color(.systemGray4), in: RoundedRectangle(cornerRadius: 6))
+            .frame(width: 44, height: 42)
+            .keyFace()
         }
         .foregroundStyle(.primary)
         .accessibilityLabel(label)
@@ -226,8 +226,8 @@ private struct DeleteKey: View {
 
     var body: some View {
         Image(systemName: "delete.left")
-            .frame(width: 44, height: 44)
-            .background(Color(.systemGray4), in: RoundedRectangle(cornerRadius: 6))
+            .frame(width: 44, height: 42)
+            .keyFace()
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { _ in if !repeater.running { repeater.start(action) } }
@@ -259,5 +259,26 @@ private final class Repeater {
     func stop() {
         timer?.invalidate()
         timer = nil
+    }
+}
+
+// MARK: Aussehen der Apple-Systemtastatur
+
+/// Tastenfarben der Apple-Tastatur (iOS 26). Dunkel am iPhone abgemessen: Buchstaben- und Sondertasten
+/// sind gleich (rgb 66/66/67, kein Schatten). Hell: weiße Tasten mit feinem Schatten nach unten.
+/// Den Hintergrund liefert iOS selbst (UIInputView im Tastatur-Stil), deshalb bleibt er durchsichtig.
+private let keyFaceColor = Color(UIColor { $0.userInterfaceStyle == .dark
+    ? UIColor(red: 66 / 255, green: 66 / 255, blue: 67 / 255, alpha: 1) : .white })
+private let keyShadowColor = Color(UIColor { $0.userInterfaceStyle == .dark
+    ? .clear : UIColor(white: 0, alpha: 0.25) })
+
+extension View {
+    /// Taste im Stil der Systemtastatur: gleiche Farbe, Eckenrundung (≈ 8,5 pt, kontinuierlich) und Schatten.
+    func keyFace(radius: CGFloat = 8.5) -> some View {
+        background(
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(keyFaceColor)
+                .shadow(color: keyShadowColor, radius: 0, x: 0, y: 1)
+        )
     }
 }

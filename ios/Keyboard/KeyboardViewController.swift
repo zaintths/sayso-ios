@@ -37,13 +37,27 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        updateAppearance()
         model.appeared(fullAccess: hasFullAccess)
         model.typer.textChanged()
     }
 
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
+        updateAppearance()
         model.typer.textChanged()
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        updateAppearance()
+    }
+
+    /// Hell/Dunkel wie Apples Tastatur: das Textfeld kann es vorgeben, sonst gilt der Systemmodus.
+    private func updateAppearance() {
+        let appearance = textDocumentProxy.keyboardAppearance ?? .default
+        let dark = appearance == .dark || (appearance != .light && traitCollection.userInterfaceStyle == .dark)
+        if model.dark != dark { model.dark = dark }
     }
 
     /// Tastaturen dürfen offiziell keine App öffnen; über die Responder-Kette erreicht man aber UIApplication.
@@ -81,6 +95,7 @@ final class KeyboardModel: ObservableObject {
     @Published var chats: [Bridge.Chat] = []
     @Published var showChats = false
     @Published var activeChat = ""
+    @Published var dark = false             // wie die Systemtastatur im aktuellen Textfeld
     lazy var typer = Typer(model: self)
     /// Tipp-Ansicht (normale Buchstaben-Tastatur mit Mikro-Taste) statt der SaySo-Ansicht.
     @Published var typing = UserDefaults.standard.bool(forKey: "typing") {
@@ -264,7 +279,10 @@ struct RootKeyboardView: View {
     @ObservedObject var model: KeyboardModel
 
     var body: some View {
-        if model.typing { TypingView(model: model, typer: model.typer) } else { KeyboardView(model: model) }
+        Group {
+            if model.typing { TypingView(model: model, typer: model.typer) } else { KeyboardView(model: model) }
+        }
+        .environment(\.colorScheme, model.dark ? .dark : .light)
     }
 }
 
@@ -279,7 +297,7 @@ struct KeyboardView: View {
                         .font(.caption.weight(.semibold))
                         .lineLimit(1)
                         .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(Color(.secondarySystemBackground), in: Capsule())
+                        .keyFace(radius: 14)
                 }
                 .foregroundStyle(.primary)
                 .disabled(!model.fullAccess)
@@ -301,13 +319,16 @@ struct KeyboardView: View {
                 .foregroundStyle(model.phase == .failed ? Color.red : Color.secondary)
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, minHeight: 36)
+                .frame(maxWidth: .infinity)
+                .frame(height: 36)
 
+            // Mikro exakt mittig; links und rechts gleich breite Spalten, Knöpfe dicht am Mikro.
             HStack(spacing: 0) {
-                leftAction.frame(maxWidth: .infinity)
+                HStack { Spacer(minLength: 0); leftAction }.padding(.trailing, 10).frame(maxWidth: .infinity)
                 micButton
-                rightAction.frame(maxWidth: .infinity)
+                HStack { rightAction; Spacer(minLength: 0) }.padding(.leading, 10).frame(maxWidth: .infinity)
             }
+            .frame(height: 84)
             }
 
             HStack(spacing: 8) {
@@ -325,11 +346,12 @@ struct KeyboardView: View {
 
     private var busy: Bool { model.phase == .recording || model.phase == .processing }
 
+    /// Der einzige Farbakzent: immer rot, nur das Symbol zeigt den Zustand.
     private var micButton: some View {
         Button(action: model.micTapped) {
             ZStack {
                 Circle()
-                    .fill(model.phase == .recording ? Color.red : Color.accentColor)
+                    .fill(Color(.systemRed))
                     .frame(width: 84, height: 84)
                 if model.phase == .processing {
                     ProgressView().tint(.white).scaleEffect(1.4)
@@ -344,43 +366,45 @@ struct KeyboardView: View {
         .accessibilityLabel(model.phase == .recording ? "Aufnahme beenden" : "Aufnahme starten")
     }
 
-    /// Links vom Mikro: während Aufnahme/Verarbeitung "Abbrechen", sonst "Nächster Schritt" für den gewählten Chat.
+    /// Links direkt neben dem Mikro: während Aufnahme/Verarbeitung ✕, sonst „Ändern“ für den letzten Prompt.
     @ViewBuilder private var leftAction: some View {
         if busy {
             Button(action: model.cancelTapped) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 22, weight: .semibold))
+                    .font(.system(size: 20, weight: .semibold))
                     .frame(width: 52, height: 52)
-                    .background(Color(.secondarySystemBackground), in: Circle())
+                    .keyFace(radius: 26)
             }
             .foregroundStyle(.primary)
             .accessibilityLabel("Abbrechen, nichts einfügen")
-        } else if model.fullAccess, !model.chatName.isEmpty {
+        } else if !model.lastPrompt.isEmpty {
+            Button(action: model.editTapped) {
+                sideLabel("Ändern", systemImage: "waveform.badge.mic")
+            }
+            .foregroundStyle(.primary)
+            .accessibilityLabel("Prompt per Sprache ändern")
+        }
+    }
+
+    /// Rechts direkt neben dem Mikro: „Nächster Schritt“ für den gewählten Chat.
+    @ViewBuilder private var rightAction: some View {
+        if !busy, model.fullAccess, !model.chatName.isEmpty {
             Button(action: model.nextTapped) {
-                VStack(spacing: 3) {
-                    Image(systemName: "arrow.forward.circle").font(.title3)
-                    Text("Nächster\nSchritt").font(.caption.weight(.semibold)).multilineTextAlignment(.center)
-                }
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                sideLabel("Nächster\nSchritt", systemImage: "arrow.forward.circle")
             }
             .foregroundStyle(.primary)
             .accessibilityLabel("Nächsten Schritt für \(model.chatName) vorschlagen lassen, ohne zu diktieren")
         }
     }
 
-    @ViewBuilder private var rightAction: some View {
-        if model.phase == .idle, !model.lastPrompt.isEmpty {
-            Button(action: model.editTapped) {
-                Label("Ändern", systemImage: "waveform.badge.mic")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(Color(.secondarySystemBackground), in: Capsule())
-            }
-            .foregroundStyle(.primary)
-            .fixedSize()
-            .accessibilityLabel("Prompt per Sprache ändern")
+    private func sideLabel(_ text: String, systemImage: String) -> some View {
+        VStack(spacing: 3) {
+            Image(systemName: systemImage).font(.system(size: 18, weight: .regular))
+            Text(text).font(.caption.weight(.medium)).multilineTextAlignment(.center)
+                .lineLimit(2).minimumScaleFactor(0.8)
         }
+        .frame(width: 84, height: 60)
+        .keyFace()
     }
 
     private func chatRow(id: String, name: String) -> some View {
@@ -392,7 +416,7 @@ struct KeyboardView: View {
                 if selected { Image(systemName: "checkmark") }
             }
             .padding(.horizontal, 14).frame(minHeight: 38)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+            .keyFace()
         }
         .foregroundStyle(.primary)
     }
@@ -405,7 +429,7 @@ struct KeyboardView: View {
             }
             .font(.body)
             .frame(maxWidth: text == nil ? 56 : .infinity, minHeight: 42)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+            .keyFace()
         }
         .foregroundStyle(.primary)
         .accessibilityLabel(label)
