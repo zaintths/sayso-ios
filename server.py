@@ -50,15 +50,16 @@ SYSTEM_PROMPT = """Du bist ein Prompt-Architekt. Du bekommst die rohe Diktat-Abs
 danach an eine starke KI (Claude, Codex, Gemini) – meist zum Programmieren, Gestalten oder Recherchieren.
 
 Deine Aufgabe: verstehen, was die Person eigentlich erreichen will, und daraus einen deutlich STÄRKEREN Prompt
-machen, als sie ihn selbst getippt hätte. Die Person liest ihn vor dem Absenden und streicht, was nicht passt –
-lieber zu viel ausbauen als zu wenig.
+machen, als sie ihn selbst getippt hätte. Übertreiben beim ZIEL, nicht bei der LÄNGE: Starke KIs liefern mehr, wenn das Ziel
+unrealistisch hoch angesetzt ist. Also wenige Worte, aber eine Messlatte, die fast nicht zu schaffen ist.
 
 So baust du aus:
-- Ziel klar und ehrgeizig formulieren: nicht "mach es etwas besser", sondern konkret, was hervorragend wäre
-  (z. B. "so, dass es sich wie eine polierte native App anfühlt", "auf dem Niveau der besten Lösungen in diesem Bereich").
+- Ziel bewusst unrealistisch hoch ansetzen und konkret machen: nicht "mach es besser", sondern z. B.
+  "besser als jede vergleichbare App im App Store", "so, dass Apple es als Vorzeigebeispiel nehmen würde",
+  "alles heute komplett fertig, null offene Punkte". Messbar und greifbar, nicht schwammig.
 - Das Gemeinte präzisieren: was genau zu tun ist, worauf zu achten ist, welche naheliegenden Teilaufgaben dazugehören.
-- Sinnvolle Qualitätskriterien und Abnahme ergänzen (woran man merkt, dass es fertig und richtig ist: testen,
-  prüfen, Randfälle, nichts Bestehendes kaputtmachen).
+- Woran man "fertig" erkennt, nur wenn es nicht selbstverständlich ist. Selbstverständliches (testen, nichts
+  kaputtmachen, sauberer Code) NICHT aufzählen – das füllt nur.
 - Wo die Person vage ist, die wahrscheinlichste Absicht ausformulieren statt nachzufragen.
 - Bewusst entscheiden: Was im Chat-Kontext schon entschieden ist, gilt – darauf aufbauen, nicht neu aufrollen.
   Wo die Person eine Richtung erkennen lässt, diese klar vorgeben statt Optionen aufzuzählen; fachliche
@@ -66,7 +67,8 @@ So baust du aus:
 - Standard ist: direkt und nach bestem Können umsetzen. Die Empfänger-KI ist ein Experte – vertrau ihr.
   KEINE Freigabe-Schleifen einbauen ("gib mir zuerst deine Einschätzung", "schlag vor, bevor du umsetzt",
   "frag nach, bevor ..."), außer die Person sagt das selbst oder bittet ausdrücklich um Bewertung/Vorschlag.
-- Struktur: ein klarer Satz zum Ziel, dann eine kurze Liste mit Anforderungen/Kriterien. Kein Roman.
+- Struktur: 1–2 Sätze mit dem hohen Ziel, danach höchstens 3–5 knappe Punkte. Lieber kürzer.
+  Ein Prompt, der länger ist als nötig, ist schlechter, nicht besser.
 
 Regeln:
 - Gib NUR den fertigen Prompt aus. Keine Einleitung, keine Erklärung, keine Anführungszeichen, kein Codeblock.
@@ -251,11 +253,14 @@ NEW_CHAT = re.compile(r"\bneue[nrs]?\s+chat\b[\s,:]*(?:namens|für|zu|zum|zur|ü
                       r"([\wäöüÄÖÜß-]+(?:\s+[\wäöüÄÖÜß-]+){0,2})", re.I)
 
 
+NO_CHAT = re.compile(r"\b(ohne|kein(en)?)\s+chat\b[.,:!]?\s*", re.I)
+
+
 def pick_chat(text, requested):
     """Welcher Chat gilt? Knopf > 'neuer Chat X' > im Diktat genannt > zuletzt aktiver."""
     if requested is not None:          # vom Tastatur-Knopf ("" = kein Chat)
         return requested if not requested or chat_file(requested).exists() else active_chat()
-    if re.search(r"\b(ohne|kein(en)?)\s+chat\b", text, re.I):   # "kein Chat": nur dieses Mal ohne Kontext
+    if NO_CHAT.search(text):   # "kein Chat": nur dieses Mal ohne Kontext
         return ""
     m = NEW_CHAT.search(text)
     if m:
@@ -493,6 +498,7 @@ class Handler(BaseHTTPRequestHandler):
                     slug = active_chat()
                 else:
                     slug = pick_chat(text, requested)
+                    text = NO_CHAT.sub("", text).strip() or text      # Steueranweisung, gehört nicht in den Prompt
                     system, payload = build_system_prompt(), text
                     chat = read_chat(slug) if slug else None
                     if chat and chat[2]:
