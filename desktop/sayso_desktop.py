@@ -8,6 +8,7 @@ Start:      SaySo.exe / SaySo.app (Download) oder python sayso_desktop.py  (Auto
 Benötigt:   nur für die Python-Variante: pip install pynput
 Einstellung: ~/.sayso/desktop.json  {"server": "http://<Tailscale-IP>:8765", "token": "...", "hotkey": "..."}
 """
+import hmac
 import json
 import os
 import platform
@@ -422,8 +423,10 @@ def single_instance():
         lock.bind(("127.0.0.1", LOCK_PORT))
     except OSError:
         try:
-            socket.create_connection(("127.0.0.1", LOCK_PORT), timeout=2).close()
-        except OSError:
+            token = json.loads(CONF_FILE.read_text(encoding="utf-8")).get("token", "")
+            with socket.create_connection(("127.0.0.1", LOCK_PORT), timeout=2) as c:
+                c.sendall(token.encode("utf-8"))
+        except (OSError, ValueError):
             pass
         sys.exit(0)
     lock.listen()
@@ -440,10 +443,19 @@ def main():
     lock = single_instance()
     app = App()
 
-    def wake():
+    def wake():   # nur ein zweiter SaySo-Start (kennt den Token) darf das Fenster holen, keine Webseite
+        expected = app.settings["token"].encode("utf-8")
         while True:
-            lock.accept()[0].close()
-            app.events.put(("hotkey", None))
+            conn = lock.accept()[0]
+            try:
+                conn.settimeout(2)
+                got = conn.recv(512)
+            except OSError:
+                got = b""
+            finally:
+                conn.close()
+            if expected and hmac.compare_digest(got, expected):
+                app.events.put(("hotkey", None))
     threading.Thread(target=wake, daemon=True).start()
 
     if "autostart" not in app.settings:
