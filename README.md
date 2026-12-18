@@ -20,9 +20,12 @@ cd voice-prompt; .\start.ps1        # Mac: python3 server.py
   Angeboten wird nur, was am PC installiert ist (`claude`, `codex`, `agy models`). Die Wahl landet in `config.json`.
 - `config.json` (lokal): `engine`, `models`, `efforts`, `token`. Standard: Claude Opus, Stufe Mittel.
 - `profile.md` (lokal, Vorlage `profile.example.md`): wie du redest, Begriffe, die die Spracherkennung falsch schreibt.
-- `data/chats/*.md` (lokal): ein Kontext pro Chat. „neuer Chat X“ im Diktat legt einen an, den Namen erwähnen wechselt,
-  „kein Chat“ = einmal ohne Kontext; sonst gilt der letzte. Abschnitt `## Fest` bleibt wörtlich erhalten
-  (Projektordner, Repo …), der Rest wird nach jedem Prompt im Hintergrund nachgeführt. Fremde Themen landen nicht drin.
+- `data/chats/*.md` (lokal): ein Kontext pro Chat, **automatisch**. SaySo liest die lokal gespeicherten Chats von
+  Claude Code, Codex und Antigravity (nur lesen) und nimmt den, der gerade auf dich wartet. Für neue Chats legt es
+  selbst eine Datei an (Name = Chat-Titel, Projektordner unter `## Fest`). Beim Formulieren kommen Kontext-Datei und
+  die letzten Nachrichten wörtlich mit, sodass „mach weiter“ oder „der Fehler“ konkret werden. Im Hintergrund wird die
+  Datei nachgeführt, sobald im Chat etwas passiert ist. Ausnahmen: „neuer Chat X“, Chatname erwähnen, „kein Chat“,
+  oder den Chat am Handy/PC von Hand wählen.
 - `data/history.jsonl` (lokal): Diktate + deine Endfassung, die letzten gehen als Stil-Beispiele mit.
 - Codex nimmt die CLI aus der Codex-Desktop-App, falls installiert (kennt neuere Modelle als die npm-CLI).
 

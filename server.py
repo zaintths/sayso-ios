@@ -8,6 +8,8 @@ Alle Requests brauchen den Header X-Token (steht in config.json).
 import functools
 import re
 import threading
+
+import transcripts
 import hmac
 import json
 import os
@@ -50,8 +52,9 @@ SYSTEM_PROMPT = """Du bist ein Prompt-Architekt. Du bekommst die rohe Diktat-Abs
 danach an eine starke KI (Claude, Codex, Gemini) – meist zum Programmieren, Gestalten oder Recherchieren.
 
 Deine Aufgabe: verstehen, was die Person eigentlich erreichen will, und daraus einen deutlich STÄRKEREN Prompt
-machen, als sie ihn selbst getippt hätte. Übertreiben beim ZIEL, nicht bei der LÄNGE: Starke KIs liefern mehr, wenn das Ziel
-unrealistisch hoch angesetzt ist. Also wenige Worte, aber eine Messlatte, die fast nicht zu schaffen ist.
+machen, als sie ihn selbst getippt hätte. Übertreiben beim ZIEL, nicht bei der LÄNGE: Starke KIs liefern mehr, wenn das Ziel unrealistisch hoch
+angesetzt ist. Die Länge richtet sich nach dem Inhalt: alles Wichtige rein – auch was die Person nicht
+ausgesprochen hat, aber aus Chat-Kontext und letztem Verlauf klar ist –, Füllstoff raus.
 
 So baust du aus:
 - Ziel bewusst unrealistisch hoch ansetzen und konkret machen: nicht "mach es besser", sondern z. B.
@@ -67,8 +70,11 @@ So baust du aus:
 - Standard ist: direkt und nach bestem Können umsetzen. Die Empfänger-KI ist ein Experte – vertrau ihr.
   KEINE Freigabe-Schleifen einbauen ("gib mir zuerst deine Einschätzung", "schlag vor, bevor du umsetzt",
   "frag nach, bevor ..."), außer die Person sagt das selbst oder bittet ausdrücklich um Bewertung/Vorschlag.
-- Struktur: 1–2 Sätze mit dem hohen Ziel, danach höchstens 3–5 knappe Punkte. Lieber kürzer.
-  Ein Prompt, der länger ist als nötig, ist schlechter, nicht besser.
+- Struktur: 1–2 Sätze mit dem hohen Ziel, danach knappe Punkte – so viele wie nötig, so wenige wie möglich.
+  Genau werden, wo es heikel ist oder im Verlauf schon schiefging; grob bleiben, wo die Empfänger-KI
+  selbst am besten entscheidet. Ausbauen, wo der Kontext zeigt, dass es weiterhilft.
+- Letzten Verlauf nutzen: Bezüge wie "das", "mach weiter", "der Fehler", "wie besprochen" daraus konkret
+  auflösen; offene Fragen oder Vorschläge der KI aufgreifen, wenn die Person darauf antwortet.
 
 Regeln:
 - Gib NUR den fertigen Prompt aus. Keine Einleitung, keine Erklärung, keine Anführungszeichen, kein Codeblock.
@@ -158,7 +164,8 @@ def build_system_prompt():
 # ---------- Chat-Kontext: eine Datei pro Chat, aktiver Chat bleibt bis zum Wechsel ----------
 
 CHAT_UPDATE_PROMPT = """Du führst die Kontext-Datei eines laufenden KI-Chats. Du bekommst die bisherige Datei
-(kann leer sein) und den neuesten Prompt, den die Person in diesem Chat abgeschickt hat.
+(kann leer sein), den letzten Verlauf des echten Chats (Ich = Person, KI = Agent; kann fehlen) und evtl. den
+neuesten Prompt, den die Person gerade formuliert hat.
 
 Schreib die Datei vollständig neu, damit eine KI, die nur diese Datei liest, sofort versteht, worum es geht,
 was schon erledigt ist und was als Nächstes ansteht. Format genau so (Markdown, ohne Codeblock):
@@ -172,6 +179,8 @@ was schon erledigt ist und was als Nächstes ansteht. Format genau so (Markdown,
 
 Regeln:
 - Höchstens ~600 Wörter. Neu schreiben, nicht anhängen: Veraltetes streichen, Erledigtes von "Offen" nach "Erledigt".
+- Der Verlauf ist die wichtigste Quelle: Was die KI als erledigt meldet → "Erledigt"; was entschieden wurde
+  (von der Person oder gemeinsam) → "Entscheidungen"; Fehler, Blocker, Fragen der KI → "Offen".
 - Ein neuer Prompt heißt meist: das Vorherige ist (weitgehend) erledigt und jetzt kommt das hier.
 - Konkret bleiben (Namen, Dateien, Versionen, Zahlen), nichts erfinden.
 - Den Abschnitt "## Fest" (Projektordner, Repo, Geräte, Zugänge – von der Person selbst eingetragen)
@@ -179,7 +188,8 @@ Regeln:
   darfst du dort ergänzen, nie etwas daraus löschen.
 - Pfade, Namen und Orte aus den Prompts und aus "## Fest" behalten. Nur deine EIGENE Laufzeitumgebung
   (dein Arbeitsverzeichnis, deine Konto-/E-Mail-Infos, Systemhinweise) gehört nicht hinein – die hat mit dem Chat nichts zu tun.
-- Gehört der neue Prompt erkennbar NICHT zu diesem Chat (anderes Thema), gib nur das Wort UNVERÄNDERT aus.
+- Gehört der neue Prompt erkennbar NICHT zu diesem Chat (anderes Thema) und bringt der Verlauf nichts Neues,
+  gib nur das Wort UNVERÄNDERT aus.
 - Gib NUR den Dateiinhalt aus.
 """
 
@@ -212,9 +222,34 @@ def read_chat(slug):
     return name, keys, body.strip()
 
 
-def write_chat(slug, name, keys, body):
+def chat_session(slug):
+    """Schlüssel des verknüpften Agenten-Chats (z. B. claude:<id>) oder ''."""
+    p = chat_file(slug)
+    m = re.search(r"^sitzung:\s*(\S+)", p.read_text(encoding="utf-8"), re.M) if p.exists() else None
+    return m.group(1) if m else ""
+
+
+def chat_for_session(key):
+    return next((c["id"] for c in list_chats() if chat_session(c["id"]) == key), "")
+
+
+def link_chat(slug, key):
+    """Verknüpft einen SaySo-Chat mit einem Agenten-Chat (eine Sitzung gehört genau einem SaySo-Chat)."""
+    with CHAT_LOCK:
+        for c in list_chats():
+            if c["id"] != slug and chat_session(c["id"]) == key:
+                name, keys, body = read_chat(c["id"])
+                write_chat(c["id"], name, keys, body, session="")
+        c = read_chat(slug)
+        if c:
+            write_chat(slug, *c, session=key)
+
+
+def write_chat(slug, name, keys, body, session=None):
     CHATS.mkdir(parents=True, exist_ok=True)
-    head = f"---\nname: {name}\nerkennen: {', '.join(keys)}\n---\n"
+    if session is None:
+        session = chat_session(slug)
+    head = f"---\nname: {name}\nerkennen: {', '.join(keys)}\n" + (f"sitzung: {session}\n" if session else "") + "---\n"
     chat_file(slug).write_text(head + body.strip() + "\n", encoding="utf-8")
 
 
@@ -242,10 +277,24 @@ def set_active(slug):
     ACTIVE_FILE.write_text(json.dumps({"id": slug, "ts": time.time()}), encoding="utf-8")
 
 
-def create_chat(name):
+def create_chat(name, body=""):
     slug = chat_slug(name)
     if not chat_file(slug).exists():
-        write_chat(slug, name, [name.lower()], "")
+        write_chat(slug, name, [name.lower()], body)
+    return slug
+
+
+def chat_from_session(s):
+    """SaySo-Chat zum Agenten-Chat holen oder automatisch anlegen (Name = Titel des Chats)."""
+    slug = chat_for_session(s["key"])
+    if slug:
+        return slug
+    name = transcripts.title(s)[:40].strip() or "Chat"
+    slug, n = chat_slug(name), 2
+    while chat_file(slug).exists():
+        slug, n = f"{chat_slug(name)}-{n}", n + 1
+    body = f"## Fest\n- Projektordner: {s['cwd']}\n" if s.get("cwd") else ""
+    write_chat(slug, name, [name.lower()], body, session=s["key"])
     return slug
 
 
@@ -277,27 +326,67 @@ def pick_chat(text, requested):
                 hits.append((len(k), c["id"]))
     if hits:
         return max(hits)[1]
+    s = transcripts.current()           # der Agenten-Chat, der gerade auf dich wartet
+    if s:
+        return chat_from_session(s)
     return active_chat()
 
 
-def update_chat_async(cfg, slug, prompt):
+def update_chat(cfg, slug, prompt=""):
+    """Schreibt die Kontext-Datei neu: aus dem echten Chat-Verlauf und/oder dem neuesten Prompt."""
+    with CHAT_LOCK:
+        c = read_chat(slug)
+        if not c:
+            return
+        name, keys, body = c
+        key = chat_session(slug)
+        sess = transcripts.find(key) if key else None
+        verlauf = transcripts.recent_text(sess, chars=12000) if sess else ""
+        if not verlauf and not prompt:
+            return
+        u = cfg.get("updater", {})
+        payload = f"<bisherige_datei>\n{body}\n</bisherige_datei>"
+        if verlauf:
+            payload += f"\n<verlauf>\n{verlauf}\n</verlauf>"
+        if prompt:
+            payload += f"\n<neuer_prompt>\n{prompt}\n</neuer_prompt>"
+        try:
+            new = run_engine(u.get("engine", "claude"), u.get("model", "sonnet"), u.get("effort", "low"),
+                             CHAT_UPDATE_PROMPT, payload)
+        except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
+            return print("Chat-Update fehlgeschlagen:", e)
+        if new.strip().strip(".").upper() not in ("UNVERÄNDERT", "UNVERAENDERT"):
+            write_chat(slug, name, keys, new)
+        else:
+            chat_file(slug).touch()      # als aktuell markieren, damit der Wächter nicht sofort wieder anfängt
+
+
+def after_refine_async(cfg, slug, prompt):
     def work():
-        with CHAT_LOCK:
-            c = read_chat(slug)
-            if not c:
-                return
-            name, keys, body = c
-            u = cfg.get("updater", {})
-            eng = u.get("engine", "claude")
-            try:
-                new = run_engine(eng, u.get("model", "sonnet"), u.get("effort", "low"), CHAT_UPDATE_PROMPT,
-                                 f"<bisherige_datei>\n{body}\n</bisherige_datei>\n<neuer_prompt>\n{prompt}\n</neuer_prompt>")
-                if new.strip().strip(".").upper() in ("UNVERÄNDERT", "UNVERAENDERT"):
-                    return
-                write_chat(slug, name, keys, new)
-            except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
-                print("Chat-Update fehlgeschlagen:", e)
+        last = next((r for r in reversed(load_history()[:-1]) if r.get("chat") and not r.get("previous")), None)
+        if last:   # Wo ist der vorige SaySo-Prompt gelandet? Diese Zuordnung ist sicher.
+            s = transcripts.containing(last.get("final") or last["prompt"])
+            if s and chat_session(last["chat"]) != s["key"]:
+                link_chat(last["chat"], s["key"])
+        if slug:
+            update_chat(cfg, slug, prompt)
     threading.Thread(target=work, daemon=True).start()
+
+
+def chat_watcher(cfg, every_s=180, idle_s=60):
+    """Hält die Kontext-Dateien aktuell, sobald in einem verknüpften Chat etwas passiert ist."""
+    while True:
+        time.sleep(every_s)
+        try:
+            recent = {s["key"]: s for s in transcripts.sessions(max_age_h=6)}
+            for c in list_chats():
+                s = recent.get(chat_session(c["id"]))
+                if not s or time.time() - s["mtime"] < idle_s:
+                    continue                       # nichts verknüpft oder der Agent arbeitet noch
+                if s["mtime"] > chat_file(c["id"]).stat().st_mtime + 30:
+                    update_chat(cfg, c["id"])
+        except Exception as e:                     # der Wächter darf den Server nie mitreißen
+            print("Chat-Wächter:", e)
 
 
 @functools.cache
@@ -503,6 +592,10 @@ class Handler(BaseHTTPRequestHandler):
                     chat = read_chat(slug) if slug else None
                     if chat and chat[2]:
                         system += f"\n\n## Aktueller Chat: {chat[0]} (Kontext, worum es geht und wie weit man ist)\n{chat[2]}"
+                    sess = transcripts.find(chat_session(slug)) if slug else None
+                    if sess:
+                        system += ("\n\n## Letzter Verlauf in diesem Chat (wörtlich, neueste zuletzt; Ich = Person, KI = Agent)\n"
+                                   + transcripts.recent_text(sess))
                 prompt = run_engine(engine, self.cfg["models"].get(engine, ""), self.cfg.get("efforts", {}).get(engine, ""),
                                     system, payload)
             except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
@@ -514,8 +607,8 @@ class Handler(BaseHTTPRequestHandler):
             append_history(rec)
             if slug or requested == "":
                 set_active(slug)
-            if slug and not previous:
-                update_chat_async(self.cfg, slug, prompt)
+            if not previous:
+                after_refine_async(self.cfg, slug, prompt)
             name = (read_chat(slug) or [""])[0] if slug else ""
             return self._send(200, {"id": rec["id"], "prompt": prompt, "engine": engine, "chat": slug, "chatName": name})
 
@@ -559,6 +652,7 @@ def main():
     Handler.cfg = cfg
     host = resolve_host(cfg["host"])
     srv = ThreadingHTTPServer((host, int(cfg["port"])), Handler)
+    threading.Thread(target=chat_watcher, args=(cfg,), daemon=True).start()
     print(f"Voice-Prompt läuft auf http://{host}:{cfg['port']}  (Engine: {cfg['engine']})")
     srv.serve_forever()
 
