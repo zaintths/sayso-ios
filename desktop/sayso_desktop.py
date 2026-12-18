@@ -13,6 +13,7 @@ import json
 import os
 import platform
 import queue
+import secrets
 import socket
 import subprocess
 import sys
@@ -36,6 +37,7 @@ NO_CHAT = "Kein Chat"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 FROZEN = getattr(sys, "frozen", False)        # heruntergeladene App statt Python-Skript
 LOCK_PORT = 47651
+WAKE_FILE = CONF_DIR / "wake"                  # Zufallscode je Start, damit nur ein zweiter SaySo-Start weckt
 
 
 # ---------- Einstellungen ----------
@@ -417,20 +419,25 @@ def set_autostart(on):
 
 
 def single_instance():
-    """Läuft SaySo schon, holt ein zweiter Start nur dessen Fenster nach vorne."""
+    """Läuft SaySo schon, holt ein zweiter Start nur dessen Fenster nach vorne (mit Zufallscode, nie dem Token)."""
     lock = socket.socket()
     try:
         lock.bind(("127.0.0.1", LOCK_PORT))
     except OSError:
         try:
-            token = json.loads(CONF_FILE.read_text(encoding="utf-8")).get("token", "")
+            code = WAKE_FILE.read_text(encoding="utf-8").strip()
             with socket.create_connection(("127.0.0.1", LOCK_PORT), timeout=2) as c:
-                c.sendall(token.encode("utf-8"))
-        except (OSError, ValueError):
+                c.sendall(code.encode("ascii"))
+        except OSError:
             pass
         sys.exit(0)
     lock.listen()
-    return lock
+    code = secrets.token_hex(16)
+    CONF_DIR.mkdir(exist_ok=True)
+    WAKE_FILE.write_text(code, encoding="utf-8")
+    if not WIN:
+        os.chmod(WAKE_FILE, 0o600)
+    return lock, code.encode("ascii")
 
 
 def main():
@@ -440,11 +447,10 @@ def main():
         if on:
             subprocess.Popen(launch_command(), creationflags=NO_WINDOW)
         return print("Autostart " + ("eingerichtet, SaySo läuft." if on else "entfernt."))
-    lock = single_instance()
+    lock, wake_code = single_instance()
     app = App()
 
-    def wake():   # nur ein zweiter SaySo-Start (kennt den Token) darf das Fenster holen, keine Webseite
-        expected = app.settings["token"].encode("utf-8")
+    def wake():   # nur ein zweiter SaySo-Start (kennt den Code) darf das Fenster holen, keine Webseite
         while True:
             conn = lock.accept()[0]
             try:
@@ -454,7 +460,7 @@ def main():
                 got = b""
             finally:
                 conn.close()
-            if expected and hmac.compare_digest(got, expected):
+            if hmac.compare_digest(got, wake_code):
                 app.events.put(("hotkey", None))
     threading.Thread(target=wake, daemon=True).start()
 
