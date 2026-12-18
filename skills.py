@@ -62,6 +62,13 @@ def _scan(folder, prefix=""):
     return _cached(str(folder), lambda: _scan_now(folder, prefix))
 
 
+def _clean(name, desc):
+    """Skill-Dateien sind fremder Text: Namen auf harmlose Zeichen, Beschreibungen ohne Tags/Zeilenumbrüche, gekürzt."""
+    name = re.sub(r"[^A-Za-z0-9:_.-]", "-", name)[:64].strip("-")
+    desc = re.sub(r"[<>`]", "", re.sub(r"\s+", " ", desc))[:140]
+    return {"name": name, "desc": desc}
+
+
 def _scan_now(folder, prefix=""):
     out = []
     folder = Path(folder)
@@ -72,7 +79,7 @@ def _scan_now(folder, prefix=""):
         name = name or md.parent.name
         if name.startswith("."):
             continue
-        out.append({"name": prefix + name, "desc": desc[:160]})
+        out.append(_clean(prefix + name, desc))
     return out
 
 
@@ -86,7 +93,7 @@ def _claude_plugins_now():
     for md in root.glob("*/*/*/skills/*/SKILL.md"):        # cache/<marktplatz>/<plugin>/<version>/skills/<skill>
         plugin = md.parts[-5]
         name, desc = _frontmatter(md)
-        out.append({"name": f"{plugin}:{name or md.parent.name}", "desc": desc[:160]})
+        out.append(_clean(f"{plugin}:{name or md.parent.name}", desc))
     return out
 
 
@@ -109,7 +116,7 @@ def installed(agent="", cwd=""):
             found += _scan(proj / ".agent" / "skills")
     seen, skills = set(), []
     for s in found:
-        if s["name"].lower() not in seen:
+        if s["name"] and s["name"].lower() not in seen:
             seen.add(s["name"].lower())
             base = s["name"].split(":")[-1]
             if "plain" not in s:
