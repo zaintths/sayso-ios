@@ -142,25 +142,22 @@ struct TypingView: View {
                 Spacer(minLength: 2)
                 row(rows[2])
                 Spacer(minLength: 2)
-                DeleteKey(action: typer.delete)
+                DeleteKey(hidden: model.trackpad, action: typer.delete)
             }
             HStack(spacing: 6) {
                 special(text: typer.layer == .letters ? "123" : "ABC", label: "Zahlen und Buchstaben wechseln") {
                     typer.layer = typer.layer == .letters ? .numbers : .letters
                 }
                 special(systemImage: "globe", label: "Nächste Tastatur", action: model.nextKeyboard)
-                Button { typer.space() } label: {
-                    Text("Leerzeichen").font(.callout).frame(maxWidth: .infinity, minHeight: 42)
-                        .keyFace()
-                }
-                .foregroundStyle(.primary)
-                .accessibilityLabel("Leerzeichen")
+                SpaceKey(model: model, font: .callout, tap: typer.space)
                 special(systemImage: "return", label: "Zeilenumbruch", action: typer.returnKey)
             }
         }
         .padding(.horizontal, 5)
         .padding(.vertical, 7)
     }
+
+    private var ink: Color { model.trackpad ? .clear : .primary }
 
     /// Oben: Chat, zwei Wortvorschläge, Mikro (wechselt zur SaySo-Ansicht und nimmt gleich auf).
     private var topBar: some View {
@@ -169,13 +166,13 @@ struct TypingView: View {
                 Image(systemName: "bubble.left.and.text.bubble.right")
                     .frame(width: 40, height: 34)
             }
-            .foregroundStyle(.secondary)
+            .foregroundStyle(model.trackpad ? .clear : .secondary)
             .accessibilityLabel("SaySo-Ansicht mit Chat-Auswahl")
             ForEach(typer.suggestions, id: \.self) { word in
                 Button { typer.choose(word) } label: {
                     Text(word).lineLimit(1).frame(maxWidth: .infinity, minHeight: 34)
                 }
-                .foregroundStyle(.primary)
+                .foregroundStyle(ink)
             }
             if typer.suggestions.isEmpty { Spacer() }
             Button(action: model.micFromTyping) {
@@ -186,9 +183,11 @@ struct TypingView: View {
                     .background(Color(.systemRed), in: Capsule())
             }
             .disabled(!model.fullAccess)
+            .opacity(model.trackpad ? 0.3 : 1)
             .accessibilityLabel("Diktieren mit SaySo")
         }
         .frame(height: 36)
+        .allowsHitTesting(!model.trackpad)
     }
 
     private func row(_ keys: [String]) -> some View {
@@ -200,9 +199,10 @@ struct TypingView: View {
                         .frame(maxWidth: .infinity, minHeight: 42)
                         .keyFace()
                 }
-                .foregroundStyle(.primary)
+                .foregroundStyle(ink)
             }
         }
+        .allowsHitTesting(!model.trackpad)
     }
 
     private func special(systemImage: String? = nil, text: String? = nil, label: String,
@@ -214,21 +214,53 @@ struct TypingView: View {
             .frame(width: 44, height: 42)
             .keyFace()
         }
-        .foregroundStyle(.primary)
+        .foregroundStyle(ink)
+        .allowsHitTesting(!model.trackpad)
         .accessibilityLabel(label)
+    }
+}
+
+/// Leertaste wie bei Apple: antippen = Leerzeichen; gedrückt halten (Haptik), dann ziehen = Cursor bewegen –
+/// links/rechts zeichenweise, hoch/runter zeilenweise. Solange der Finger liegt, löst keine andere Taste aus.
+struct SpaceKey: View {
+    @ObservedObject var model: KeyboardModel
+    var font: Font = .callout
+    let tap: () -> Void
+
+    var body: some View {
+        Text(model.trackpad ? " " : "Leerzeichen")
+            .font(font)
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity, minHeight: 42)
+            .keyFace()
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { model.spaceMoved(to: $0.location) }
+                .onEnded { _ in model.spaceReleased(tap: tap) })
+            .accessibilityElement()
+            .accessibilityLabel("Leerzeichen")
+            .accessibilityHint("Gedrückt halten und ziehen bewegt den Cursor.")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { tap() }
+            .accessibilityAdjustableAction { direction in
+                model.adjustCursor(direction == .increment ? 1 : -1)
+            }
     }
 }
 
 /// Löschen: einmal tippen löscht ein Zeichen, gedrückt halten löscht fortlaufend.
 private struct DeleteKey: View {
+    var hidden = false
     let action: () -> Void
     @State private var repeater = Repeater()
 
     var body: some View {
         Image(systemName: "delete.left")
+            .foregroundStyle(hidden ? .clear : .primary)
             .frame(width: 44, height: 42)
             .keyFace()
             .contentShape(Rectangle())
+            .allowsHitTesting(!hidden)
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { _ in if !repeater.running { repeater.start(action) } }
                 .onEnded { _ in repeater.stop() })

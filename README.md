@@ -26,6 +26,12 @@ cd voice-prompt; .\start.ps1        # Mac: python3 server.py
   die letzten Nachrichten wörtlich mit, sodass „mach weiter“ oder „der Fehler“ konkret werden. Im Hintergrund wird die
   Datei nachgeführt, sobald im Chat etwas passiert ist. Ausnahmen: „neuer Chat X“, Chatname erwähnen, „kein Chat“,
   oder den Chat am Handy/PC von Hand wählen (gilt dann 30 Minuten vor der Automatik).
+  Den Chat-Titel nennen reicht auch ungenau („Sprach-Prompt optimieren“ findet „Sprach-Prompt-Optimierer …“).
+  Lange Agenten-Chats werden so weit zurückgelesen, bis deine letzten Nachrichten und die letzte Antwort dabei sind.
+  Was beim Modell ankam, steht nach jeder Anfrage lokal in `data/letzte_anfrage.txt`.
+- **Skills:** `skills.py` liest die installierten Skills (Claude Code inkl. Plugins, Codex, Antigravity, auch im
+  Projektordner). Nennt das Diktat einen Skill („verwende an Lazy“, „mit dem Skill …“), bekommt der Formulierer die
+  ähnlichst klingenden als Liste und schreibt den gemeinten mit exaktem Namen in den Prompt (`unlazy`).
 - **Nächster Schritt:** `/refine` mit `"mode": "next"` (Diktat optional). Der PC liest Kontext-Datei und Verlauf des
   Chats, leitet den nächsten sinnvollen Schritt ab und schreibt ihn als vollen Prompt. Was nur du tun kannst
   (Zugänge, Zahlungen, Veröffentlichen), wird vorbereitet, nicht in deinem Namen freigegeben. Klappt auch per Diktat
@@ -58,6 +64,8 @@ Eigene Tastatur: im Chat (z. B. Claude-App) auf SaySo wechseln, Mikro tippen, re
 der Prompt steht im Eingabefeld. „Ändern“ = per Sprache nachbessern. Chip oben links = aktiver Chat.
 ✕ neben dem Mikro = Aufnahme/Verarbeitung verwerfen. „Nächster Schritt“ = Prompt für den gewählten Chat ohne Diktat.
 „ABC“ = normale Tipp-Tastatur (QWERTZ, Umlaute, Vorschläge); die Mikro-Taste oben startet von dort sofort das Diktat.
+Leertaste gedrückt halten (kurzes Tippen im Finger), dann ziehen = Cursor bewegen wie bei Apple: links/rechts
+zeichenweise, hoch/runter zeilenweise. Die Mitschrift oben zeigt drei Zeilen und läuft beim Diktieren mit.
 
 - Einrichten: App öffnen → Einstellungen (Server-Adresse, Token, Modell) → Mikro erlauben →
   Einstellungen → Allgemein → Tastatur → Tastaturen → Tastatur hinzufügen → SaySo → Vollen Zugriff erlauben.

@@ -11,6 +11,8 @@ final class KeyboardViewController: UIInputViewController {
         model.insert = { [weak self] text in self?.textDocumentProxy.insertText(text) }
         model.deleteBackward = { [weak self] in self?.textDocumentProxy.deleteBackward() }
         model.contextBefore = { [weak self] in self?.textDocumentProxy.documentContextBeforeInput ?? "" }
+        model.contextAfter = { [weak self] in self?.textDocumentProxy.documentContextAfterInput ?? "" }
+        model.adjustCursor = { [weak self] n in self?.textDocumentProxy.adjustTextPosition(byCharacterOffset: n) }
         model.autoCapitalize = { [weak self] in
             guard let type = self?.textDocumentProxy.autocapitalizationType else { return true }
             return type != UITextAutocapitalizationType.none
@@ -33,6 +35,12 @@ final class KeyboardViewController: UIInputViewController {
         height.priority = .defaultHigh
         height.isActive = true
         host.didMove(toParent: self)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        // Zeichen pro Zeile im Textfeld darüber (geschätzt: Feldbreite ≈ Tastaturbreite − Ränder, ~8,5 pt je Zeichen)
+        model.lineChars = max(18, Int((view.bounds.width - 60) / 8.5))
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -86,6 +94,9 @@ final class KeyboardModel: ObservableObject {
     var insert: (String) -> Void = { _ in }
     var deleteBackward: () -> Void = {}
     var contextBefore: () -> String = { "" }
+    var contextAfter: () -> String = { "" }
+    var adjustCursor: (Int) -> Void = { _ in }
+    var lineChars = 40
     var autoCapitalize: () -> Bool = { true }
     var nextKeyboard: () -> Void = {}
     var openApp: () -> Void = {}
@@ -283,6 +294,116 @@ final class KeyboardModel: ObservableObject {
         for _ in 0..<text.count { deleteBackward() }
     }
 
+    // MARK: Cursor wie Apples Trackpad-Modus: Leertaste gedrückt halten, dann ziehen
+
+    /// Während der Trackpad-Modus läuft, sind alle Tastenbeschriftungen leer und nichts anderes löst aus.
+    @Published var trackpad = false
+    private var padStart: CGPoint?
+    private var padLast = CGPoint.zero
+    private var padRest = CGSize.zero
+    private var holdTask: Task<Void, Never>?
+    private let haptic = UIImpactFeedbackGenerator(style: .light)
+    private let charStep: CGFloat = 9        // Fingerweg je Zeichen (langsam)
+    private let lineStep: CGFloat = 20       // Fingerweg je Zeile
+
+    func spaceMoved(to p: CGPoint) {
+        guard let start = padStart else {
+            padStart = p
+            padLast = p
+            padRest = .zero
+            haptic.prepare()
+            holdTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))     // wie Apple: kurz halten, dann Trackpad
+                guard let self, !Task.isCancelled, self.padStart != nil else { return }
+                self.trackpad = true
+                self.haptic.impactOccurred()
+            }
+            return
+        }
+        guard trackpad else {
+            if hypot(p.x - start.x, p.y - start.y) > 24 { holdTask?.cancel() }   // weggewischt: nur Leerzeichen
+            padLast = p
+            return
+        }
+        let dx = p.x - padLast.x, dy = p.y - padLast.y
+        padLast = p
+        // Langsam = zeichengenau, schnell = weiter (wie Apples Trackpad).
+        let speed = abs(dx)
+        padRest.width += dx * (speed > 14 ? 2.4 : speed > 6 ? 1.6 : 1)
+        padRest.height += dy
+        let chars = Int(padRest.width / charStep)
+        padRest.width -= CGFloat(chars) * charStep
+        let lines = Int(padRest.height / lineStep)
+        padRest.height -= CGFloat(lines) * lineStep
+        guard chars != 0 || lines != 0 else { return }
+
+        // Zeilenwechsel aus dem Text um den Cursor berechnen (die Tastatur kennt nur Zeichen-Verschiebungen).
+        var before = contextBefore(), after = contextAfter()
+        shift(&before, &after, by: chars)
+        var offset = chars
+        for _ in 0..<abs(lines) {
+            let d = lines < 0 ? lineUp(before) : lineDown(before, after)
+            guard d != 0 else { break }
+            shift(&before, &after, by: d)
+            offset += d
+        }
+        if offset != 0 { adjustCursor(offset) }
+    }
+
+    func spaceReleased(tap: () -> Void) {
+        holdTask?.cancel()
+        holdTask = nil
+        if padStart != nil, !trackpad { tap() }
+        if trackpad {
+            trackpad = false
+            typer.textChanged()
+        }
+        padStart = nil
+    }
+
+    /// Cursor gedanklich verschieben (Text links/rechts davon anpassen), ohne das Textfeld anzufassen.
+    private func shift(_ before: inout String, _ after: inout String, by n: Int) {
+        if n < 0 {
+            let k = min(-n, before.count)
+            after = String(before.suffix(k)) + after
+            before = String(before.dropLast(k))
+        } else if n > 0 {
+            let k = min(n, after.count)
+            before += String(after.prefix(k))
+            after = String(after.dropFirst(k))
+        }
+    }
+
+    /// Eine Zeile nach oben: im selben Absatz eine Zeilenbreite zurück, sonst in die letzte Zeile des Absatzes davor
+    /// an dieselbe Spalte. Lange Absätze bricht das Textfeld selbst um; dafür gilt die geschätzte Zeilenbreite.
+    private func lineUp(_ before: String) -> Int {
+        let w = lineChars
+        let start = before.lastIndex(of: "\n").map { before.index(after: $0) } ?? before.startIndex
+        let col = before.distance(from: start, to: before.endIndex)
+        if col >= w { return -w }
+        guard start > before.startIndex else { return 0 }               // schon in der ersten Zeile
+        let prev = before[..<before.index(before: start)]
+        let prevStart = prev.lastIndex(of: "\n").map { prev.index(after: $0) } ?? prev.startIndex
+        let prevLen = prev.distance(from: prevStart, to: prev.endIndex)
+        let lastRow = prevLen == 0 ? 0 : (prevLen - 1) / w * w
+        let target = min(lastRow + col, prevLen)
+        return -(col + 1 + prevLen - target)
+    }
+
+    /// Eine Zeile nach unten (Gegenstück zu `lineUp`).
+    private func lineDown(_ before: String, _ after: String) -> Int {
+        let w = lineChars
+        let col = before.lastIndex(of: "\n").map { before.distance(from: before.index(after: $0), to: before.endIndex) }
+            ?? before.count
+        let newline = after.firstIndex(of: "\n")
+        let rest = newline.map { after.distance(from: after.startIndex, to: $0) } ?? after.count
+        if col / w < (col + rest) / w { return min(w, rest) }          // weitere Zeile im selben Absatz
+        guard let newline else { return rest }                          // letzte Zeile: ans Ende
+        let next = after[after.index(after: newline)...]
+        let nextLen = next.firstIndex(of: "\n").map { next.distance(from: next.startIndex, to: $0) } ?? next.count
+        return rest + 1 + min(col % w, nextLen)
+    }
+
     private func refresh() {
         guard nextRID == nil else { return }      // "Nächster Schritt" läuft gerade in der Tastatur selbst
         guard fullAccess else {
@@ -296,7 +417,7 @@ final class KeyboardModel: ObservableObject {
             removeStreamed()                      // abgebrochen: halb geschriebenen Prompt wieder entfernen
             line = "Mikro antippen und reden."
         case .recording:
-            line = state.text.isEmpty ? "Ich höre zu …" : "… " + String(state.text.suffix(90))
+            line = state.text.isEmpty ? "Ich höre zu …" : String(state.text.suffix(1500))
         case .processing:
             if let run = state.run, let text = state.stream, !text.isEmpty, Date().timeIntervalSince(state.updated) < 60 {
                 applyStream(run: run, text: text, replaces: state.replaces)
@@ -361,7 +482,7 @@ struct KeyboardView: View {
     @ObservedObject var model: KeyboardModel
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             HStack {
                 Button(action: model.chatTapped) {
                     Label(model.chatName.isEmpty ? "Kein Chat" : model.chatName, systemImage: "bubble.left.and.text.bubble.right")
@@ -370,8 +491,9 @@ struct KeyboardView: View {
                         .padding(.horizontal, 10).padding(.vertical, 6)
                         .keyFace(radius: 14)
                 }
-                .foregroundStyle(.primary)
+                .foregroundStyle(ink)
                 .disabled(!model.fullAccess)
+                .allowsHitTesting(!model.trackpad)
                 .accessibilityLabel("Aktiver Chat: \(model.chatName.isEmpty ? "keiner" : model.chatName). Wechseln")
                 Spacer()
             }
@@ -385,13 +507,7 @@ struct KeyboardView: View {
                     }
                 }
             } else {
-            Text(model.line)
-                .font(.footnote)
-                .foregroundStyle(model.phase == .failed ? Color.red : Color.secondary)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .frame(height: 36)
+            transcript
 
             // Mikro exakt mittig; links und rechts gleich breite Spalten, Knöpfe dicht am Mikro.
             HStack(spacing: 0) {
@@ -400,13 +516,15 @@ struct KeyboardView: View {
                 HStack { rightAction; Spacer(minLength: 0) }.padding(.leading, 10).frame(maxWidth: .infinity)
             }
             .frame(height: 84)
+            .opacity(model.trackpad ? 0.3 : 1)
+            .allowsHitTesting(!model.trackpad)
             }
 
             HStack(spacing: 8) {
                 key(systemImage: "globe", label: "Nächste Tastatur", action: model.nextKeyboard)
                 key(text: "ABC", label: "Zum Tippen wechseln") { model.typing = true }
                     .frame(maxWidth: 64)
-                key(text: "Leerzeichen", label: "Leerzeichen") { model.insert(" ") }
+                SpaceKey(model: model, font: .body) { model.insert(" ") }
                 key(systemImage: "delete.left", label: "Löschen", action: model.deleteBackward)
                 key(systemImage: "return", label: "Zeilenumbruch") { model.insert("\n") }
             }
@@ -416,6 +534,28 @@ struct KeyboardView: View {
     }
 
     private var busy: Bool { model.phase == .recording || model.phase == .processing }
+    private var ink: Color { model.trackpad ? .clear : .primary }
+
+    /// Drei Zeilen Platz für Status und Mitschrift; lange Diktate laufen mit (immer das Ende sichtbar).
+    /// Feste Höhe, damit Mikro und Tastatur nie springen.
+    private var transcript: some View {
+        let live = model.phase == .recording && model.line != "Ich höre zu …"
+        return ScrollViewReader { proxy in
+            ScrollView(showsIndicators: false) {
+                Text(model.line)
+                    .font(.footnote)
+                    .foregroundStyle(model.phase == .failed ? Color.red : live ? Color.primary : Color.secondary)
+                    .multilineTextAlignment(live ? .leading : .center)
+                    .frame(maxWidth: .infinity, minHeight: 54, alignment: live ? .bottomLeading : .center)
+                    .id("line")
+            }
+            .frame(height: 54)
+            .scrollDisabled(!live)
+            .onChange(of: model.line) { proxy.scrollTo("line", anchor: .bottom) }
+            .onAppear { proxy.scrollTo("line", anchor: .bottom) }
+        }
+        .accessibilityElement(children: .combine)
+    }
 
     /// Der einzige Farbakzent: immer rot, nur das Symbol zeigt den Zustand.
     private var micButton: some View {
@@ -502,7 +642,8 @@ struct KeyboardView: View {
             .frame(maxWidth: text == nil ? 56 : .infinity, minHeight: 42)
             .keyFace()
         }
-        .foregroundStyle(.primary)
+        .foregroundStyle(ink)
+        .allowsHitTesting(!model.trackpad)
         .accessibilityLabel(label)
     }
 }

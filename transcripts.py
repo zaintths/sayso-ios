@@ -12,7 +12,8 @@ HOME = Path.home()
 CLAUDE_DIR = HOME / ".claude" / "projects"
 CODEX_DIR = HOME / ".codex" / "sessions"
 AGY_DIR = HOME / ".gemini" / "antigravity"
-TAIL_BYTES = 2_000_000           # große Chat-Dateien nur von hinten lesen
+TAIL_STEPS = (2_000_000, 8_000_000, 32_000_000, 96_000_000)   # von hinten lesen, bei Bedarf weiter zurück
+TOOL_OUTPUT = (b'"tool_result"', b'"function_call_output"', b'"custom_tool_call_output"')
 SYSTEM_TAGS = re.compile(r"<(system-reminder|command-[a-z]+|local-command-[a-z]+)>.*?</\1>", re.S)
 CODEX_SKIP = ("<environment_context", "<user_instructions", "# AGENTS.md", "<permissions", "<turn_aborted")
 
@@ -21,16 +22,21 @@ def _norm(text):
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
-def _tail_lines(path):
+def _tail_lines(path, tail):
+    """Zeilen vom Ende der Datei. Werkzeug-Ausgaben (oft riesig, ohne Chat-Text) werden nur als "tool" gemeldet,
+    nicht geparst – so bleibt auch das Lesen von 30 MB schnell."""
     with open(path, "rb") as f:
         f.seek(0, 2)
         size = f.tell()
-        f.seek(max(0, size - TAIL_BYTES))
+        f.seek(max(0, size - tail))
         data = f.read()
     lines = data.split(b"\n")
-    if size > TAIL_BYTES:
+    if size > tail:
         lines = lines[1:]                       # erste Zeile ist angeschnitten
     for raw in lines:
+        if any(t in raw[:4000] for t in TOOL_OUTPUT) or (len(raw) > 200_000 and b'"text"' not in raw[:4000]):
+            yield "tool"
+            continue
         try:
             yield json.loads(raw)
         except ValueError:
@@ -81,19 +87,44 @@ def find(key, max_age_h=24 * 30):
 
 # ---------- Nachrichten lesen ----------
 
-def messages(s):
-    """-> (Liste [(rolle, text)], ob der Agent gerade fertig ist und auf dich wartet). rolle: 'ich' | 'ki'."""
-    reader = {"claude": _claude, "codex": _codex, "agy": _agy}[s["agent"]]
+_read_cache = {}       # (Datei, Größe, Leselänge) -> Ergebnis: unveränderte Chats nicht neu lesen
+_titles = {}           # Chat -> (Zeit, Titel)
+
+
+def messages(s, min_mine=2):
+    """-> (Liste [(rolle, text)], ob der Agent gerade fertig ist und auf dich wartet). rolle: 'ich' | 'ki'.
+    Liest so weit zurück, bis mindestens `min_mine` deiner Nachrichten dabei sind (lange Agenten-Chats bestehen
+    hinten oft nur aus Werkzeug-Ausgaben)."""
     try:
-        return reader(s)
+        if s["agent"] == "agy":
+            return _agy(s)
+        reader = _claude if s["agent"] == "claude" else _codex
+        size = Path(s["path"]).stat().st_size
+        for tail in TAIL_STEPS:
+            key = (s["path"], size, tail)
+            hit = _read_cache.get(key)
+            if hit:
+                msgs, waiting, extra = hit
+                s.update(extra)
+            else:
+                msgs, waiting = reader(s, tail)
+                _read_cache[key] = (msgs, waiting, {k: s[k] for k in ("title", "cwd") if s.get(k)})
+                while len(_read_cache) > 64:
+                    _read_cache.pop(next(iter(_read_cache)))
+            if sum(r == "ich" for r, _ in msgs) >= min_mine or tail >= size:
+                break
+        return msgs, waiting
     except (OSError, sqlite3.Error):
         return [], False
 
 
-def _claude(s):
+def _claude(s, tail):
     out, last = [], ""
-    for j in _tail_lines(s["path"]):
-        if j.get("isSidechain") or j.get("isMeta"):
+    for j in _tail_lines(s["path"], tail):
+        if j == "tool":
+            last = "tool"
+            continue
+        if j.get("isSidechain") or j.get("isMeta") or j.get("isCompactSummary"):
             continue
         t = j.get("type")
         if t == "ai-title":
@@ -114,9 +145,12 @@ def _claude(s):
     return out, last == "ki"
 
 
-def _codex(s):
+def _codex(s, tail):
     out, last = [], ""
-    for j in _tail_lines(s["path"]):
+    for j in _tail_lines(s["path"], tail):
+        if j == "tool":
+            last = "tool"
+            continue
         p = j.get("payload") or {}
         if j.get("type") != "response_item":
             continue
@@ -199,17 +233,27 @@ def _proto_text(buf, want, path=()):
 
 # ---------- Auswertung für SaySo ----------
 
-def current(max_age_min=180):
-    """Der Chat, in dem du wahrscheinlich gerade bist: der zuletzt fertig gewordene, der auf dich wartet."""
-    cutoff = time.time() - max_age_min * 60
+def current(max_age_min=180, fresh_min=30):
+    """Der Chat, in dem du wahrscheinlich gerade bist.
+    1. einer, der in der letzten halben Stunde fertig geworden ist und auf dich wartet (der neueste),
+    2. sonst der zuletzt aktive, der gerade noch arbeitet (du schreibst schon die nächste Nachricht),
+    3. sonst der neueste wartende der letzten Stunden."""
+    now, waiting_old, busy = time.time(), None, None
     for s in sessions(max_age_h=max_age_min / 60 + 1):
-        if s["mtime"] < cutoff:
+        age = now - s["mtime"]
+        if age > max_age_min * 60:
             break
-        msgs, waiting = messages(s)
-        if waiting and msgs:
-            s.setdefault("title", "")
+        msgs, waiting = messages(s, min_mine=0)
+        if not msgs:
+            continue
+        s.setdefault("title", "")
+        if waiting and age <= fresh_min * 60:
             return s
-    return None
+        if not waiting and busy is None and age <= fresh_min * 60:
+            busy = s
+        if waiting and waiting_old is None:
+            waiting_old = s
+    return busy or waiting_old
 
 
 def containing(prompt, max_age_h=6):
@@ -224,13 +268,17 @@ def containing(prompt, max_age_h=6):
     return None
 
 
-def recent_text(s, chars=6000, per_message=1600):
-    """Die letzten Nachrichten wörtlich, neueste zuletzt, auf ein Budget gekürzt."""
+def recent_text(s, chars=14000, per_message=1500, latest=5000):
+    """Die letzten Nachrichten wörtlich, neueste zuletzt, auf ein Budget gekürzt.
+    Die jeweils letzte Nachricht von dir und von der KI bekommt viel Platz – dort steht, worauf sich "das",
+    "der Fehler" oder "mach weiter" bezieht."""
     msgs, _ = messages(s)
-    picked, used = [], 0
+    picked, used, seen = [], 0, set()
     for role, text in reversed(msgs):
-        if len(text) > per_message:
-            text = text[:per_message - 300] + " […] " + text[-250:]
+        limit = latest if role not in seen else per_message
+        seen.add(role)
+        if len(text) > limit:
+            text = text[:limit - 400] + " […] " + text[-350:]
         line = f"{'Ich' if role == 'ich' else 'KI'}: {text}"
         if used + len(line) > chars and picked:
             break
@@ -242,7 +290,13 @@ def recent_text(s, chars=6000, per_message=1600):
 def title(s):
     if s.get("title"):
         return s["title"]
-    msgs, _ = messages(s)
+    hit = _titles.get(s["key"])
+    if hit and time.time() - hit[0] < 600:
+        return hit[1]
+    msgs, _ = messages(s, min_mine=0)
+    if s.get("title"):
+        _titles[s["key"]] = (time.time(), s["title"])
+        return s["title"]
     first = next((t for r, t in msgs if r == "ich"), "")
     if first:
         return " ".join(first.split()[:5])
