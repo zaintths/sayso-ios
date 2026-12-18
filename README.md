@@ -9,33 +9,48 @@ iPhone (Kurzbefehl, Rückseite doppeltippen)
   ◄─ sauberer Prompt ── anzeigen + korrigieren ── Zwischenablage ── /feedback (Lernbeispiel)
 ```
 
-## PC
+## PC-Server (Windows oder Mac)
 
 ```powershell
-cd voice-prompt; .\start.ps1
+cd voice-prompt; .\start.ps1        # Mac: python3 server.py
 ```
 
-- `config.json`: `engine` (Standard: `claude`), `models` und `efforts` je Engine
-  (Standard: Claude Opus 5.5 / GPT-6.3-Astra mit Effort `medium`, Gemini 4 Neon Medium), `token`.
-- `profile.md` (lokal, nicht im Repo; Vorlage: `profile.example.md`): wie du redest, Begriffe, die die Spracherkennung oft falsch schreibt. Frei editierbar.
-- `data/history.jsonl`: alle Diktate + deine Endfassung. Die letzten 10 gehen als Beispiele mit,
-  so lernt der Verbesserer deinen Stil. Was du im Kurzbefehl korrigierst, zählt am meisten.
-- Gemini läuft über die Antigravity-CLI (`agy`, Modelle: `agy models`).
+- Läuft auf dem Rechner, auf dem Claude Code / Codex / Antigravity angemeldet sind; erreichbar über Tailscale.
+- **Modell wählen:** in der iPhone-App (Einstellungen → Wer formuliert) oder im Desktop-Fenster.
+  Angeboten wird nur, was am PC installiert ist (`claude`, `codex`, `agy models`). Die Wahl landet in `config.json`.
+- `config.json` (lokal): `engine`, `models`, `efforts`, `token`. Standard: Claude Opus, Stufe Mittel.
+- `profile.md` (lokal, Vorlage `profile.example.md`): wie du redest, Begriffe, die die Spracherkennung falsch schreibt.
+- `data/chats/*.md` (lokal): ein Kontext pro Chat. „neuer Chat X“ im Diktat legt einen an, den Namen erwähnen wechselt,
+  „kein Chat“ = einmal ohne Kontext; sonst gilt der letzte. Abschnitt `## Fest` bleibt wörtlich erhalten
+  (Projektordner, Repo …), der Rest wird nach jedem Prompt im Hintergrund nachgeführt. Fremde Themen landen nicht drin.
+- `data/history.jsonl` (lokal): Diktate + deine Endfassung, die letzten gehen als Stil-Beispiele mit.
 - Codex nimmt die CLI aus der Codex-Desktop-App, falls installiert (kennt neuere Modelle als die npm-CLI).
+
+## Laptop / PC: SaySo Desktop (Windows + macOS)
+
+```powershell
+pip install pynput
+python desktop/sayso_desktop.py --install     # Autostart einrichten und starten
+```
+
+- **Strg+Shift+Leertaste** (Mac: ⌘+Shift+Leertaste) im Chat-Fenster deiner Wahl → kleines SaySo-Fenster,
+  Windows-Spracheingabe startet von selbst (Mac: Diktiertaste drücken). Reden oder Stichworte tippen.
+- **Strg+Enter** (oder Kürzel nochmal) → Prompt wird formuliert. **Enter** → er wird dort eingefügt, wo du warst.
+  **Strg+E** → per Sprache ändern, nur das Gesagte wird angepasst. Abgeschickt wird nie.
+- Chat und Modell oben im Fenster wählbar. Läuft der Server auf demselben Rechner, braucht es keine Einrichtung;
+  sonst fragt es beim ersten Start nach Adresse und Token (gespeichert in `~/.sayso/desktop.json`).
+- Mac: beim ersten Kürzel Bedienungshilfen-Zugriff für Python/Terminal erlauben (sonst kein Kürzel, kein Einfügen).
+- Entfernen: `python desktop/sayso_desktop.py --uninstall`.
 
 ## iPhone-App „SaySo“ (ios/)
 
-Rückseite doppeltippen = Aufnahme startet, du bleibst im Chat und scrollst. Nochmal doppeltippen
-(oder in der Dynamic Island „Fertig“) = Stopp. Transkript auf dem iPhone → PC formuliert →
-Prompt liegt in der Zwischenablage, die Dynamic Island zeigt „In der Zwischenablage – einfügen“.
+Eigene Tastatur: im Chat (z. B. Claude-App) auf SaySo wechseln, Mikro tippen, reden, nochmal tippen →
+der Prompt steht im Eingabefeld. „Ändern“ = per Sprache nachbessern. Chip oben links = aktiver Chat.
 
-- Code: `ios/` (SwiftUI + Live Activity + App Intent), Projekt per XcodeGen (`ios/project.yml`).
-- Build: GitHub Actions → `sayso-check.yml` (kompiliert nur) und `sayso-testflight.yml` (von Hand starten).
-- Bundle-IDs: `io.github.zaintths.sayso` und `io.github.zaintths.sayso.widget`.
-- Einrichten am iPhone: App öffnen → Einstellungen (Token) → Berechtigungen erlauben →
-  Kurzbefehle-App: neuer Kurzbefehl mit der Aktion „Prompt aufnehmen“ (SaySo) →
-  Einstellungen → Bedienungshilfen → Tippen → Auf Rückseite tippen → Doppeltippen → diesen Kurzbefehl.
-- Verlauf in der App: nach links wischen = „Passt“, antippen = korrigieren → beides wird Lernbeispiel.
+- Einrichten: App öffnen → Einstellungen (Server-Adresse, Token, Modell) → Mikro erlauben →
+  Einstellungen → Allgemein → Tastatur → Tastaturen → Tastatur hinzufügen → SaySo → Vollen Zugriff erlauben.
+- Code: `ios/` (SwiftUI, Live Activity, Tastatur-Erweiterung), Projekt per XcodeGen (`ios/project.yml`).
+- Build: GitHub Actions → `sayso-check.yml` (kompiliert) und `sayso-testflight.yml` (von Hand starten).
 
 ## iPhone-Kurzbefehl ohne App (Alternative, ca. 5 Minuten)
 
@@ -70,10 +85,3 @@ mit dem Mikro der Chat-App bzw. der Tastatur diktieren (Chat bleibt frei scrollb
 
 Im Kurzbefehl dafür nur Schritt 1 ersetzen: **Zwischenablage abrufen** statt *Text diktieren*,
 und in Schritt 2 `text` = *Zwischenablage*. Rest bleibt gleich.
-
-## Phase 2 (noch nicht gebaut)
-- Eigene iPhone-App: Aufnahme im Hintergrund mit Anzeige in der Dynamic Island, Chat frei scrollbar,
-  Tippen auf die Island = fertig → Prompt landet in der Zwischenablage + Mitteilung.
-- Ziel „PC-Session“: der Server tippt den Prompt direkt in Claude Code / Codex am PC und sendet ab.
-- Eigene iOS-Tastatur, die den Prompt direkt ins Textfeld schreibt (ohne Einfügen).
-- `profile.md` automatisch aus der History nachschärfen lassen.

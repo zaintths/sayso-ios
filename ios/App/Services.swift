@@ -43,11 +43,25 @@ struct RefineResult: Decodable {
     let chatName: String?
 }
 
+/// Anbieter und Modelle, die am PC installiert sind (vom Server ermittelt).
+struct ModelInfo: Decodable, Hashable { let id: String; let name: String; let efforts: [String] }
+struct EngineInfo: Decodable, Hashable { let id: String; let name: String; let models: [ModelInfo] }
+struct ModelSelection: Decodable, Equatable { var engine: String; var model: String; var effort: String }
+struct ModelsResponse: Decodable { let engines: [EngineInfo]; let current: ModelSelection }
+
 enum PromptClient {
+    static func models() async throws -> ModelsResponse {
+        try JSONDecoder().decode(ModelsResponse.self, from: await send("models", body: nil))
+    }
+
+    static func select(_ s: ModelSelection) async throws -> ModelsResponse {
+        let body = ["engine": s.engine, "model": s.model, "effort": s.effort]
+        return try JSONDecoder().decode(ModelsResponse.self, from: await send("select", body: body))
+    }
+
     static func refine(_ text: String, previous: String? = nil) async throws -> RefineResult {
         var body = ["text": text]
         if let previous { body["previous"] = previous }
-        if !AppSettings.engine.isEmpty { body["engine"] = AppSettings.engine }
         let data = try await send("refine", body: body)
         return try JSONDecoder().decode(RefineResult.self, from: data)
     }
@@ -88,12 +102,6 @@ enum AppSettings {
             UserDefaults.standard.set(newValue.trimmingCharacters(in: .whitespaces), forKey: "serverURL")
             Bridge.shareServer(url: serverURL, token: token)
         }
-    }
-
-    /// "" = Standard aus config.json am PC, sonst claude / codex / gemini.
-    static var engine: String {
-        get { UserDefaults.standard.string(forKey: "engine") ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: "engine") }
     }
 
     /// Wie lange das Mikrofon nach der letzten Nutzung bereit bleibt (0 = bis zum Ausschalten).

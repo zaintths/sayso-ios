@@ -60,6 +60,9 @@ So baust du aus:
 - Sinnvolle Qualitätskriterien und Abnahme ergänzen (woran man merkt, dass es fertig und richtig ist: testen,
   prüfen, Randfälle, nichts Bestehendes kaputtmachen).
 - Wo die Person vage ist, die wahrscheinlichste Absicht ausformulieren statt nachzufragen.
+- Bewusst entscheiden: Was im Chat-Kontext schon entschieden ist, gilt – darauf aufbauen, nicht neu aufrollen.
+  Wo die Person eine Richtung erkennen lässt, diese klar vorgeben statt Optionen aufzuzählen; fachliche
+  Detailentscheidungen der Empfänger-KI überlassen ("wähle die sauberste Lösung").
 - Standard ist: direkt und nach bestem Können umsetzen. Die Empfänger-KI ist ein Experte – vertrau ihr.
   KEINE Freigabe-Schleifen einbauen ("gib mir zuerst deine Einschätzung", "schlag vor, bevor du umsetzt",
   "frag nach, bevor ..."), außer die Person sagt das selbst oder bittet ausdrücklich um Bewertung/Vorschlag.
@@ -75,6 +78,7 @@ Regeln:
 - Ich-Perspektive und Sprache der Person beibehalten (Deutsch bleibt Deutsch). Direkte, sachliche Sprache.
 - Reine Rückfragen oder kurze Chat-Antworten (z. B. "ja, mach weiter", "danke") nur glätten, nicht aufblasen.
 - Wirklich Unverständliches sinngemäß behalten und mit [unklar: ...] markieren.
+- Den Chat-Kontext nur nutzen, wenn das Diktat erkennbar dazu gehört; bei einem fremden Thema ignorieren.
 - Profil und Chat-Kontext (inkl. Projektordner und anderen festen Fakten) aktiv nutzen, um den Prompt konkret zu machen.
   Nur deine EIGENE Laufzeitumgebung (dein Arbeitsverzeichnis, deine Konto-/E-Mail-Infos) ignorieren.
 """
@@ -105,7 +109,8 @@ def resolve_host(host):
         return host
     for _ in range(30):  # beim Autostart ist Tailscale evtl. noch nicht oben
         try:
-            ip = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=10, creationflags=NO_WINDOW).stdout.strip()
+            exe = shutil.which("tailscale") or "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+            ip = subprocess.run([exe, "ip", "-4"], capture_output=True, text=True, timeout=10, creationflags=NO_WINDOW).stdout.strip()
             if ip:
                 return ip.splitlines()[0]
         except (OSError, subprocess.SubprocessError):
@@ -172,6 +177,7 @@ Regeln:
   darfst du dort ergänzen, nie etwas daraus löschen.
 - Pfade, Namen und Orte aus den Prompts und aus "## Fest" behalten. Nur deine EIGENE Laufzeitumgebung
   (dein Arbeitsverzeichnis, deine Konto-/E-Mail-Infos, Systemhinweise) gehört nicht hinein – die hat mit dem Chat nichts zu tun.
+- Gehört der neue Prompt erkennbar NICHT zu diesem Chat (anderes Thema), gib nur das Wort UNVERÄNDERT aus.
 - Gib NUR den Dateiinhalt aus.
 """
 
@@ -249,6 +255,8 @@ def pick_chat(text, requested):
     """Welcher Chat gilt? Knopf > 'neuer Chat X' > im Diktat genannt > zuletzt aktiver."""
     if requested is not None:          # vom Tastatur-Knopf ("" = kein Chat)
         return requested if not requested or chat_file(requested).exists() else active_chat()
+    if re.search(r"\b(ohne|kein(en)?)\s+chat\b", text, re.I):   # "kein Chat": nur dieses Mal ohne Kontext
+        return ""
     m = NEW_CHAT.search(text)
     if m:
         name = re.split(r"[.,!?]", m.group(1))[0].strip()
@@ -279,6 +287,8 @@ def update_chat_async(cfg, slug, prompt):
             try:
                 new = run_engine(eng, u.get("model", "sonnet"), u.get("effort", "low"), CHAT_UPDATE_PROMPT,
                                  f"<bisherige_datei>\n{body}\n</bisherige_datei>\n<neuer_prompt>\n{prompt}\n</neuer_prompt>")
+                if new.strip().strip(".").upper() in ("UNVERÄNDERT", "UNVERAENDERT"):
+                    return
                 write_chat(slug, name, keys, new)
             except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
                 print("Chat-Update fehlgeschlagen:", e)
@@ -297,6 +307,81 @@ def find_codex():
     except (OSError, subprocess.TimeoutExpired):
         pass
     return shutil.which("codex")
+
+
+# ---------- Anbieter & Modelle: nur was auf diesem Rechner installiert ist ----------
+
+CLAUDE_MODELS = [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]  # Fable braucht extra Guthaben
+CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+ENGINE_NAMES = {"claude": "Claude", "codex": "Codex", "gemini": "Antigravity"}
+_engines_cache = {"ts": 0, "data": []}
+
+
+def _cli(cmd, timeout=40):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout, creationflags=NO_WINDOW, cwd=DATA)
+        return p.stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def discover_engines():
+    """[{id, name, models:[{id, name, efforts:[...]}]}] – zwischengespeichert für 10 Minuten."""
+    if time.time() - _engines_cache["ts"] < 600 and _engines_cache["data"]:
+        return _engines_cache["data"]
+    out = []
+    if shutil.which("claude"):
+        out.append({"id": "claude", "name": "Claude",
+                    "models": [{"id": m, "name": n, "efforts": CLAUDE_EFFORTS} for m, n in CLAUDE_MODELS]})
+    exe = find_codex()
+    if exe:
+        models = []
+        try:
+            raw = _cli([exe, "debug", "models"])
+            for m in json.loads(raw[raw.index("{"):])["models"]:
+                if m.get("visibility") != "list":
+                    continue
+                eff = [e["effort"] for e in m.get("supported_reasoning_levels", [])
+                       if e["effort"] not in ("ultra", "persistent")]  # Delegation/Langläufer: nichts für Prompts
+                models.append({"id": m["slug"], "name": m.get("display_name", m["slug"]), "efforts": eff})
+        except (ValueError, KeyError):
+            pass
+        if models:
+            out.append({"id": "codex", "name": "Codex", "models": models})
+    if shutil.which("agy"):
+        models = []
+        for line in _cli(["agy", "models"]).splitlines():
+            parts = line.split("\t")
+            if len(parts) == 2 and parts[0].strip() and " " not in parts[0].strip():
+                models.append({"id": parts[0].strip(), "name": parts[1].strip(), "efforts": []})  # Stufe steckt im Namen
+        if models:
+            out.append({"id": "gemini", "name": "Antigravity", "models": models})
+    _engines_cache.update(ts=time.time(), data=out)
+    return out
+
+
+def current_selection(cfg):
+    e = cfg["engine"]
+    return {"engine": e, "model": cfg.get("models", {}).get(e, ""), "effort": cfg.get("efforts", {}).get(e, "")}
+
+
+def select_model(cfg, engine, model, effort):
+    eng = next((x for x in discover_engines() if x["id"] == engine), None)
+    if not eng:
+        raise ValueError(f"Anbieter {engine} ist auf dem PC nicht installiert")
+    m = next((x for x in eng["models"] if x["id"] == model), None)
+    if not m:
+        raise ValueError(f"Modell {model} gibt es bei {eng['name']} nicht")
+    if m["efforts"] and effort not in m["efforts"]:
+        effort = "medium" if "medium" in m["efforts"] else m["efforts"][0]
+    cfg["engine"] = engine
+    cfg.setdefault("models", {})[engine] = model
+    cfg.setdefault("efforts", {})[engine] = effort if m["efforts"] else ""
+    disk = json.loads(CONFIG_FILE.read_text(encoding="utf-8")) if CONFIG_FILE.exists() else {}
+    disk.update(engine=cfg["engine"], models=cfg["models"], efforts=cfg["efforts"])
+    CONFIG_FILE.write_text(json.dumps(disk, indent=2, ensure_ascii=False), encoding="utf-8")
+    return current_selection(cfg)
 
 
 def run_engine(engine, model, effort, system, text):
@@ -378,7 +463,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authorized():
             return self._send(401, {"error": "unauthorized"})
         if self.path == "/health":
-            return self._send(200, {"ok": True, "engine": self.cfg["engine"]})
+            return self._send(200, {"ok": True, "engine": self.cfg["engine"], **current_selection(self.cfg)})
+        if self.path == "/models":
+            return self._send(200, {"engines": discover_engines(), "current": current_selection(self.cfg)})
         if self.path == "/chats":
             slug = active_chat()
             return self._send(200, {"chats": list_chats(), "active": slug})
@@ -425,6 +512,14 @@ class Handler(BaseHTTPRequestHandler):
                 update_chat_async(self.cfg, slug, prompt)
             name = (read_chat(slug) or [""])[0] if slug else ""
             return self._send(200, {"id": rec["id"], "prompt": prompt, "engine": engine, "chat": slug, "chatName": name})
+
+        if self.path == "/select":
+            try:
+                cur = select_model(self.cfg, str(data.get("engine", "")), str(data.get("model", "")),
+                                   str(data.get("effort", "")))
+            except ValueError as e:
+                return self._send(400, {"error": str(e)})
+            return self._send(200, {"engines": discover_engines(), "current": cur})
 
         if self.path == "/chat":
             # Aktiven Chat setzen: {"id": "..."}; {"id": ""} = keiner; {"name": "..."} = neuen anlegen

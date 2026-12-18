@@ -195,7 +195,9 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var serverURL = AppSettings.serverURL
     @State private var token = AppSettings.token
-    @State private var engine = AppSettings.engine
+    @State private var engines: [EngineInfo] = []
+    @State private var selection: ModelSelection?
+    @State private var modelNote: String?
     @State private var keepMic = AppSettings.keepMicMinutes
     @State private var check: String?
 
@@ -211,13 +213,35 @@ struct SettingsView: View {
                 } footer: {
                     Text("Tailscale muss auf dem iPhone verbunden sein.")
                 }
-                Section("Wer formuliert") {
-                    Picker("KI", selection: $engine) {
-                        Text("Standard (PC)").tag("")
-                        Text("Claude").tag("claude")
-                        Text("Codex").tag("codex")
-                        Text("Gemini").tag("gemini")
+                Section {
+                    if let sel = selection, let engine = engines.first(where: { $0.id == sel.engine }) {
+                        Picker("Anbieter", selection: Binding(get: { sel.engine }, set: { id in
+                            guard let e = engines.first(where: { $0.id == id }), let m = e.models.first else { return }
+                            choose(ModelSelection(engine: id, model: m.id, effort: m.efforts.contains("medium") ? "medium" : m.efforts.first ?? ""))
+                        })) {
+                            ForEach(engines, id: \.id) { Text($0.name).tag($0.id) }
+                        }
+                        Picker("Modell", selection: Binding(get: { sel.model }, set: { id in
+                            let m = engine.models.first { $0.id == id }
+                            let effort = m?.efforts.contains(sel.effort) == true ? sel.effort : (m?.efforts.contains("medium") == true ? "medium" : m?.efforts.first ?? "")
+                            choose(ModelSelection(engine: sel.engine, model: id, effort: effort))
+                        })) {
+                            ForEach(engine.models, id: \.id) { Text($0.name).tag($0.id) }
+                        }
+                        if let efforts = engine.models.first(where: { $0.id == sel.model })?.efforts, !efforts.isEmpty {
+                            Picker("Denkstufe", selection: Binding(get: { sel.effort }, set: { e in
+                                choose(ModelSelection(engine: sel.engine, model: sel.model, effort: e))
+                            })) {
+                                ForEach(efforts, id: \.self) { Text(Self.effortName($0)).tag($0) }
+                            }
+                        }
+                    } else {
+                        Text(modelNote ?? "Lade Modelle vom PC …").foregroundStyle(.secondary)
                     }
+                } header: {
+                    Text("Wer formuliert")
+                } footer: {
+                    Text("Nur was auf dem PC installiert ist. Gilt für iPhone und PC gleichermaßen.")
                 }
                 Section {
                     Picker("Mikro bereit halten", selection: $keepMic) {
@@ -245,6 +269,7 @@ struct SettingsView: View {
                     if let check { Text(check).font(.footnote).foregroundStyle(.secondary) }
                 }
             }
+            .task { await loadModels() }
             .navigationTitle("Einstellungen")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -256,10 +281,37 @@ struct SettingsView: View {
         }
     }
 
+    private func loadModels() async {
+        do {
+            let r = try await PromptClient.models()
+            engines = r.engines
+            selection = r.current
+        } catch {
+            modelNote = "PC nicht erreichbar – Modelle erscheinen, sobald die Verbindung steht."
+        }
+    }
+
+    private func choose(_ s: ModelSelection) {
+        selection = s
+        Task {
+            do {
+                let r = try await PromptClient.select(s)
+                engines = r.engines
+                selection = r.current
+            } catch {
+                modelNote = error.localizedDescription
+                await loadModels()
+            }
+        }
+    }
+
+    static func effortName(_ e: String) -> String {
+        ["low": "Niedrig", "medium": "Mittel", "high": "Hoch", "xhigh": "Sehr hoch", "max": "Maximal"][e] ?? e
+    }
+
     private func save() {
         AppSettings.serverURL = serverURL
         AppSettings.token = token
-        AppSettings.engine = engine
         AppSettings.keepMicMinutes = keepMic
     }
 }
