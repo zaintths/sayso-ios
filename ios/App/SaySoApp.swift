@@ -37,7 +37,28 @@ struct ContentView: View {
                 }
 
                 Section {
-                    recordButton
+                    HStack {
+                        recordButton
+                        if recorder.isRecording || recorder.status == .processing {
+                            Spacer()
+                            Button { recorder.cancel() } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .frame(width: 44, height: 44)
+                                    .background(Color(.secondarySystemBackground), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Abbrechen, nichts speichern")
+                        }
+                    }
+                    if !recorder.isRecording, recorder.status != .processing {
+                        Button {
+                            startError = nil
+                            recorder.nextStep()
+                        } label: {
+                            Label("Nächster Schritt für den aktiven Chat", systemImage: "arrow.forward.circle")
+                        }
+                    }
                     if let startError { Text(startError).font(.footnote).foregroundStyle(.red) }
                     if case .failed(let message) = recorder.status {
                         Text(message).font(.footnote).foregroundStyle(.red)
@@ -92,7 +113,7 @@ struct ContentView: View {
                 }
 
                 Section("So geht's") {
-                    Text("In Claude: Mikro auf der SaySo-Tastatur antippen → reden → nochmal antippen. Der fertige Prompt erscheint im Textfeld – prüfen und selbst senden.")
+                    Text("In Claude: Mikro auf der SaySo-Tastatur antippen → reden → nochmal antippen. Der fertige Prompt erscheint im Textfeld – prüfen und selbst senden. ✕ verwirft die Aufnahme. „Nächster Schritt“ schreibt ohne Diktat den nächsten Prompt für den gewählten Chat. „ABC“ wechselt zum normalen Tippen, die Mikro-Taste oben zurück zum Diktat.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }

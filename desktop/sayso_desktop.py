@@ -180,10 +180,11 @@ class App:
         self.focus = Focus()
         self.events = queue.Queue()
         self.mode = "dictate"        # dictate → result → (change → result)
+        self.pending = None          # Kennung der laufenden Anfrage (None = nichts unterwegs)
         self.previous = ""
         self.chats, self.engines = [], []
         self.build()
-        self.root.protocol("WM_DELETE_WINDOW", self.hide)
+        self.root.protocol("WM_DELETE_WINDOW", self.cancel)
         self.root.after(100, self.pump)
         keyboard.GlobalHotKeys({self.settings["hotkey"]: lambda: self.events.put(("hotkey", None))}).start()
 
@@ -219,14 +220,16 @@ class App:
         self.btn_refine = ttk.Button(bar, text=f"Formulieren ({mod}+Enter)", command=self.refine)
         self.btn_change = ttk.Button(bar, text=f"Ändern ({mod}+E)", command=self.change)
         self.btn_paste = ttk.Button(bar, text="Einfügen (Enter)", command=self.paste)
-        ttk.Button(bar, text="Schließen (Esc)", command=self.hide).pack(side="right")
-        for b in (self.btn_refine, self.btn_change, self.btn_paste):
+        self.btn_next = ttk.Button(bar, text=f"Nächster Schritt ({mod}+N)", command=lambda: self.refine(next_step=True))
+        ttk.Button(bar, text="Abbrechen (Esc)", command=self.cancel).pack(side="right")
+        for b in (self.btn_refine, self.btn_next, self.btn_change, self.btn_paste):
             b.pack(side="left", padx=(0, 6))
 
         m = "Command" if MAC else "Control"
         r.bind(f"<{m}-Return>", lambda e: (self.refine(), "break")[1])
         r.bind(f"<{m}-e>", lambda e: (self.change(), "break")[1])
-        r.bind("<Escape>", lambda e: self.hide())
+        r.bind(f"<{m}-n>", lambda e: (self.refine(next_step=True), "break")[1])
+        r.bind("<Escape>", lambda e: self.cancel())
         self.text.bind("<Return>", self.on_enter)
 
     # --- Ablauf
@@ -257,6 +260,14 @@ class App:
     def hide(self):
         self.root.withdraw()
 
+    def cancel(self):
+        """Alles verwerfen: laufende Anfrage abbrechen (der PC löscht jede Spur) und Fenster zu."""
+        rid, self.pending = self.pending, None
+        if rid:
+            self.background(lambda: self.api.call("/cancel", {"rid": rid}, timeout=10))
+        self.set_mode("dictate")
+        self.hide()
+
     def set_mode(self, mode):
         self.mode = mode
         result = mode == "result"
@@ -270,18 +281,32 @@ class App:
             return "break"
         return None
 
-    def refine(self):
-        if self.mode == "result":
+    def refine(self, next_step=False):
+        if self.pending or (self.mode == "result" and not next_step):
             return
-        raw = self.text.get("1.0", "end").strip()
-        if not raw:
+        raw = "" if self.mode == "result" else self.text.get("1.0", "end").strip()
+        if not raw and not next_step:
             return self.say("Noch nichts gesagt.")
-        body = {"text": raw}
-        if self.mode == "change" and self.previous:
+        rid = secrets.token_hex(8)
+        body = {"text": raw, "rid": rid}
+        if next_step:
+            body["mode"] = "next"
+            chat = next((c["id"] for c in self.chats if c["name"] == self.chat_box.get()), None)
+            if chat:
+                body["chat"] = chat
+        elif self.mode == "change" and self.previous:
             body["previous"] = self.previous
-        self.say("Formuliere …")
-        self.btn_refine.state(["disabled"])
-        self.background(lambda: self.events.put(("result", self.api.call("/refine", body))))
+        self.pending = rid
+        self.say("Überlege den nächsten Schritt …" if next_step else "Formuliere …")
+        for b in (self.btn_refine, self.btn_next):
+            b.state(["disabled"])
+
+        def run():
+            try:
+                self.events.put(("result", (rid, self.api.call("/refine", body))))
+            except RuntimeError as e:
+                self.events.put(("failed", (rid, str(e))))
+        threading.Thread(target=run, daemon=True).start()
 
     def change(self):
         if self.mode != "result":
@@ -357,7 +382,17 @@ class App:
                 kind, data = self.events.get_nowait()
                 if kind == "hotkey":
                     self.show()
-                elif kind == "result":
+                elif kind in ("result", "failed"):
+                    rid, data = data
+                    if rid != self.pending:
+                        continue                  # abgebrochen: Ergebnis verwerfen
+                    self.pending = None
+                    self.btn_next.state(["!disabled"])
+                    if kind == "failed":
+                        self.say(data, error=True)
+                        if self.mode != "result":
+                            self.btn_refine.state(["!disabled"])
+                        continue
                     self.text.delete("1.0", "end")
                     self.text.insert("1.0", data["prompt"])
                     self.set_mode("result")

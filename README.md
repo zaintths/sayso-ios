@@ -25,7 +25,12 @@ cd voice-prompt; .\start.ps1        # Mac: python3 server.py
   selbst eine Datei an (Name = Chat-Titel, Projektordner unter `## Fest`). Beim Formulieren kommen Kontext-Datei und
   die letzten Nachrichten wörtlich mit, sodass „mach weiter“ oder „der Fehler“ konkret werden. Im Hintergrund wird die
   Datei nachgeführt, sobald im Chat etwas passiert ist. Ausnahmen: „neuer Chat X“, Chatname erwähnen, „kein Chat“,
-  oder den Chat am Handy/PC von Hand wählen.
+  oder den Chat am Handy/PC von Hand wählen (gilt dann 30 Minuten vor der Automatik).
+- **Nächster Schritt:** `/refine` mit `"mode": "next"` (Diktat optional). Der PC liest Kontext-Datei und Verlauf des
+  Chats, leitet den nächsten sinnvollen Schritt ab und schreibt ihn als vollen Prompt. Was nur du tun kannst
+  (Zugänge, Zahlungen, Veröffentlichen), wird vorbereitet, nicht in deinem Namen freigegeben. Klappt auch per Diktat
+  („schau, was als Nächstes schlau wäre“).
+- **Abbrechen:** jede Anfrage trägt eine Kennung (`rid`); `/cancel` verwirft das Ergebnis und löscht jede Spur.
 - `data/history.jsonl` (lokal): Diktate + deine Endfassung, die letzten gehen als Stil-Beispiele mit.
 - Codex nimmt die CLI aus der Codex-Desktop-App, falls installiert (kennt neuere Modelle als die npm-CLI).
 
@@ -38,7 +43,8 @@ cd voice-prompt; .\start.ps1        # Mac: python3 server.py
   dann „Mit dem Computer starten?“ bestätigen.
 - **Strg+Shift+Leertaste** (Mac: ⌘+Shift+Leertaste) im Chat-Fenster → SaySo-Fenster, Windows-Spracheingabe startet
   von selbst (Mac: Diktiertaste). Reden oder Stichworte tippen.
-- **Strg+Enter** → Prompt formulieren. **Enter** → einfügen, wo du warst. **Strg+E** → per Sprache ändern. Abgeschickt wird nie.
+- **Strg+Enter** → Prompt formulieren. **Enter** → einfügen, wo du warst. **Strg+E** → per Sprache ändern.
+  **Strg+N** → nächster Schritt für den gewählten Chat (ohne Diktat). **Esc** → abbrechen, nichts bleibt. Abgeschickt wird nie.
 - Chat und Modell oben im Fenster wählbar. Nochmal auf SaySo doppelklicken holt das Fenster nach vorne.
 - Windows: SmartScreen „Weitere Informationen → Trotzdem ausführen“ (App ist nicht signiert).
 - Mac: SaySo nach „Programme“ ziehen; beim ersten Öffnen Systemeinstellungen → Datenschutz & Sicherheit → „Dennoch öffnen“;
@@ -50,6 +56,8 @@ cd voice-prompt; .\start.ps1        # Mac: python3 server.py
 
 Eigene Tastatur: im Chat (z. B. Claude-App) auf SaySo wechseln, Mikro tippen, reden, nochmal tippen →
 der Prompt steht im Eingabefeld. „Ändern“ = per Sprache nachbessern. Chip oben links = aktiver Chat.
+✕ neben dem Mikro = Aufnahme/Verarbeitung verwerfen. „Nächster Schritt“ = Prompt für den gewählten Chat ohne Diktat.
+„ABC“ = normale Tipp-Tastatur (QWERTZ, Umlaute, Vorschläge); die Mikro-Taste oben startet von dort sofort das Diktat.
 
 - Einrichten: App öffnen → Einstellungen (Server-Adresse, Token, Modell) → Mikro erlauben →
   Einstellungen → Allgemein → Tastatur → Tastaturen → Tastatur hinzufügen → SaySo → Vollen Zugriff erlauben.

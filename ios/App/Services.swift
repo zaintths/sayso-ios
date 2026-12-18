@@ -59,11 +59,18 @@ enum PromptClient {
         return try JSONDecoder().decode(ModelsResponse.self, from: await send("select", body: body))
     }
 
-    static func refine(_ text: String, previous: String? = nil) async throws -> RefineResult {
+    static func refine(_ text: String, previous: String? = nil, rid: String? = nil, next: Bool = false) async throws -> RefineResult {
         var body = ["text": text]
         if let previous { body["previous"] = previous }
+        if let rid { body["rid"] = rid }
+        if next { body["mode"] = "next" }
         let data = try await send("refine", body: body)
         return try JSONDecoder().decode(RefineResult.self, from: data)
+    }
+
+    /// Abgebrochen: der PC verwirft das Ergebnis und löscht jede Spur.
+    static func cancel(rid: String) async {
+        _ = try? await send("cancel", body: ["rid": rid])
     }
 
     static func feedback(id: String, final: String) async throws {

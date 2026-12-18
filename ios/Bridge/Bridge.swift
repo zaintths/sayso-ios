@@ -11,6 +11,7 @@ enum Bridge {
         case ping = "io.github.zaintths.sayso.ping"       // Tastatur → App: bist du bereit?
         case pong = "io.github.zaintths.sayso.pong"       // App → Tastatur: ja, Mikro läuft
         case changed = "io.github.zaintths.sayso.changed" // App → Tastatur: neuer Status in state.json
+        case cancel = "io.github.zaintths.sayso.cancel"   // Tastatur → App: Aufnahme/Verarbeitung verwerfen
     }
 
     struct State: Codable, Equatable {
@@ -64,18 +65,43 @@ enum Bridge {
 
     /// Liste der Chats; mit `select` wird vorher der aktive Chat gesetzt ("" = keiner).
     static func chats(select id: String? = nil) async throws -> Chats {
+        let data = try await call(id == nil ? "chats" : "chat", body: id.map { ["id": $0] }, timeout: 8)
+        return try JSONDecoder().decode(Chats.self, from: data)
+    }
+
+    struct Prompt: Decodable { let id: String; let prompt: String; let chatName: String? }
+
+    /// "Nächster Schritt": der PC leitet aus dem Kontext des Chats den nächsten Prompt ab (ohne Diktat).
+    static func nextStep(chat: String?, rid: String) async throws -> Prompt {
+        var body = ["mode": "next", "text": "", "rid": rid]
+        if let chat, !chat.isEmpty { body["chat"] = chat }
+        return try JSONDecoder().decode(Prompt.self, from: await call("refine", body: body, timeout: 150))
+    }
+
+    /// Abgebrochen: der PC verwirft das Ergebnis und löscht jede Spur.
+    static func cancel(rid: String) async {
+        _ = try? await call("cancel", body: ["rid": rid], timeout: 8)
+    }
+
+    struct ServerError: LocalizedError { let errorDescription: String? }
+
+    private static func call(_ path: String, body: [String: String]?, timeout: TimeInterval) async throws -> Data {
         guard let d = shared, let base = URL(string: d.string(forKey: "serverURL") ?? ""),
               let token = d.string(forKey: "token"), !token.isEmpty else { throw URLError(.userAuthenticationRequired) }
-        var req = URLRequest(url: base.appendingPathComponent(id == nil ? "chats" : "chat"), timeoutInterval: 8)
+        var req = URLRequest(url: base.appendingPathComponent(path), timeoutInterval: timeout)
         req.setValue(token, forHTTPHeaderField: "X-Token")
-        if let id {
+        if let body {
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.httpBody = try JSONEncoder().encode(["id": id])
+            req.httpBody = try JSONEncoder().encode(body)
         }
         let (data, response) = try await URLSession.shared.data(for: req)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-        return try JSONDecoder().decode(Chats.self, from: data)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard code == 200 else {
+            let message = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
+            throw ServerError(errorDescription: message ?? "PC antwortet mit \(code).")
+        }
+        return data
     }
 
     private static var editURL: URL? {

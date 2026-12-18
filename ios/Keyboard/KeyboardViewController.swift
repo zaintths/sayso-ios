@@ -11,10 +11,14 @@ final class KeyboardViewController: UIInputViewController {
         model.insert = { [weak self] text in self?.textDocumentProxy.insertText(text) }
         model.deleteBackward = { [weak self] in self?.textDocumentProxy.deleteBackward() }
         model.contextBefore = { [weak self] in self?.textDocumentProxy.documentContextBeforeInput ?? "" }
+        model.autoCapitalize = { [weak self] in
+            guard let type = self?.textDocumentProxy.autocapitalizationType else { return true }
+            return type != UITextAutocapitalizationType.none
+        }
         model.nextKeyboard = { [weak self] in self?.advanceToNextInputMode() }
         model.openApp = { [weak self] in self?.openContainingApp(Bridge.recordURL) }
 
-        let host = UIHostingController(rootView: KeyboardView(model: model))
+        let host = UIHostingController(rootView: RootKeyboardView(model: model))
         host.view.backgroundColor = .clear
         host.view.translatesAutoresizingMaskIntoConstraints = false
         addChild(host)
@@ -34,6 +38,12 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         model.appeared(fullAccess: hasFullAccess)
+        model.typer.textChanged()
+    }
+
+    override func textDidChange(_ textInput: UITextInput?) {
+        super.textDidChange(textInput)
+        model.typer.textChanged()
     }
 
     /// Tastaturen dürfen offiziell keine App öffnen; über die Responder-Kette erreicht man aber UIApplication.
@@ -62,6 +72,7 @@ final class KeyboardModel: ObservableObject {
     var insert: (String) -> Void = { _ in }
     var deleteBackward: () -> Void = {}
     var contextBefore: () -> String = { "" }
+    var autoCapitalize: () -> Bool = { true }
     var nextKeyboard: () -> Void = {}
     var openApp: () -> Void = {}
 
@@ -69,6 +80,15 @@ final class KeyboardModel: ObservableObject {
     @Published var chatName = ""
     @Published var chats: [Bridge.Chat] = []
     @Published var showChats = false
+    @Published var activeChat = ""
+    lazy var typer = Typer(model: self)
+    /// Tipp-Ansicht (normale Buchstaben-Tastatur mit Mikro-Taste) statt der SaySo-Ansicht.
+    @Published var typing = UserDefaults.standard.bool(forKey: "typing") {
+        didSet { UserDefaults.standard.set(typing, forKey: "typing") }
+    }
+    private var nextRID: String?            // laufender "Nächster Schritt" (direkt vom PC, ohne App)
+    private var nextTask: Task<Void, Never>?
+    private var cancelledAt = Date.distantPast
     @Published var lastPrompt = UserDefaults.standard.string(forKey: "lastPrompt") ?? "" {
         didSet { UserDefaults.standard.set(lastPrompt, forKey: "lastPrompt") }
     }
@@ -100,6 +120,7 @@ final class KeyboardModel: ObservableObject {
             do {
                 let r = try await Bridge.chats(select: id)
                 chats = r.chats
+                activeChat = r.active
                 chatName = r.chats.first { $0.id == r.active }?.name ?? ""
                 if id != nil { showChats = false }
             } catch {
@@ -122,6 +143,55 @@ final class KeyboardModel: ObservableObject {
         }
         Bridge.setEditTarget(nil)
         startRecording()
+    }
+
+    /// Mikro-Taste in der Tipp-Ansicht: zur SaySo-Ansicht wechseln und gleich aufnehmen.
+    func micFromTyping() {
+        typing = false
+        micTapped()
+    }
+
+    /// X: laufende Aufnahme oder Verarbeitung verwerfen. Nichts wird eingefügt oder gespeichert.
+    func cancelTapped() {
+        if let rid = nextRID {
+            nextRID = nil
+            nextTask?.cancel()
+            Task { await Bridge.cancel(rid: rid) }
+        } else {
+            Bridge.setEditTarget(nil)
+            Bridge.authorize()
+            Bridge.post(.cancel)
+        }
+        waitingForPong = false
+        cancelledAt = Date()
+        phase = .idle
+        line = "Abgebrochen."
+    }
+
+    /// Ohne Diktat: der PC schlägt den nächsten sinnvollen Prompt für den gewählten Chat vor.
+    func nextTapped() {
+        guard fullAccess, phase == .idle, !chatName.isEmpty else { return }
+        let rid = UUID().uuidString
+        nextRID = rid
+        phase = .processing
+        line = "Überlege den nächsten Schritt für „\(chatName)“ …"
+        nextTask = Task {
+            do {
+                let r = try await Bridge.nextStep(chat: activeChat, rid: rid)
+                guard nextRID == rid else { return }      // abgebrochen
+                nextRID = nil
+                insert(r.prompt)
+                lastPrompt = r.prompt
+                if let name = r.chatName, !name.isEmpty { chatName = name }
+                phase = .idle
+                line = "Eingefügt. Prüfen und senden – oder „Ändern“."
+            } catch {
+                guard nextRID == rid else { return }
+                nextRID = nil
+                phase = .idle
+                line = error.localizedDescription
+            }
+        }
     }
 
     /// Den zuletzt eingefügten Prompt per Sprache ändern lassen ("nein, ich meinte ...").
@@ -147,6 +217,7 @@ final class KeyboardModel: ObservableObject {
     }
 
     private func refresh() {
+        guard nextRID == nil else { return }      // "Nächster Schritt" läuft gerade in der Tastatur selbst
         guard fullAccess else {
             line = "Bitte „Vollen Zugriff“ erlauben: Einstellungen → SaySo → Tastaturen."
             return
@@ -164,6 +235,9 @@ final class KeyboardModel: ObservableObject {
             line = state.text
         case .done:
             // Jeden fertigen Prompt genau einmal einfügen, und nur frische (nicht alte vom Vortag).
+            if abs(state.updated.timeIntervalSince(cancelledAt)) < 3 {
+                lastInserted = state.id          // kam genau beim Abbrechen an: verwerfen
+            }
             if state.id != lastInserted, Date().timeIntervalSince(state.updated) < 120 {
                 lastInserted = state.id
                 if let old = state.replaces, !old.isEmpty {
@@ -182,6 +256,15 @@ final class KeyboardModel: ObservableObject {
             }
             phase = .idle
         }
+    }
+}
+
+/// Wählt zwischen SaySo-Ansicht (Mikro) und Tipp-Ansicht (normale Buchstaben mit Mikro-Taste).
+struct RootKeyboardView: View {
+    @ObservedObject var model: KeyboardModel
+
+    var body: some View {
+        if model.typing { TypingView(model: model, typer: model.typer) } else { KeyboardView(model: model) }
     }
 }
 
@@ -220,40 +303,17 @@ struct KeyboardView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity, minHeight: 36)
 
-            Button(action: model.micTapped) {
-                ZStack {
-                    Circle()
-                        .fill(model.phase == .recording ? Color.red : Color.accentColor)
-                        .frame(width: 84, height: 84)
-                    if model.phase == .processing {
-                        ProgressView().tint(.white).scaleEffect(1.4)
-                    } else {
-                        Image(systemName: model.phase == .recording ? "stop.fill" : "mic.fill")
-                            .font(.system(size: 34, weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
-                }
-            }
-            .disabled(model.phase == .processing || !model.fullAccess)
-            .accessibilityLabel(model.phase == .recording ? "Aufnahme beenden" : "Aufnahme starten")
-            .overlay(alignment: .trailing) {
-                if model.phase == .idle, !model.lastPrompt.isEmpty {
-                    Button(action: model.editTapped) {
-                        Label("Ändern", systemImage: "waveform.badge.mic")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 14).padding(.vertical, 10)
-                            .background(Color(.secondarySystemBackground), in: Capsule())
-                    }
-                    .foregroundStyle(.primary)
-                    .fixedSize()
-                    .offset(x: 140)
-                    .accessibilityLabel("Prompt per Sprache ändern")
-                }
+            HStack(spacing: 0) {
+                leftAction.frame(maxWidth: .infinity)
+                micButton
+                rightAction.frame(maxWidth: .infinity)
             }
             }
 
             HStack(spacing: 8) {
                 key(systemImage: "globe", label: "Nächste Tastatur", action: model.nextKeyboard)
+                key(text: "ABC", label: "Zum Tippen wechseln") { model.typing = true }
+                    .frame(maxWidth: 64)
                 key(text: "Leerzeichen", label: "Leerzeichen") { model.insert(" ") }
                 key(systemImage: "delete.left", label: "Löschen", action: model.deleteBackward)
                 key(systemImage: "return", label: "Zeilenumbruch") { model.insert("\n") }
@@ -261,6 +321,66 @@ struct KeyboardView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
+    }
+
+    private var busy: Bool { model.phase == .recording || model.phase == .processing }
+
+    private var micButton: some View {
+        Button(action: model.micTapped) {
+            ZStack {
+                Circle()
+                    .fill(model.phase == .recording ? Color.red : Color.accentColor)
+                    .frame(width: 84, height: 84)
+                if model.phase == .processing {
+                    ProgressView().tint(.white).scaleEffect(1.4)
+                } else {
+                    Image(systemName: model.phase == .recording ? "stop.fill" : "mic.fill")
+                        .font(.system(size: 34, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+        }
+        .disabled(model.phase == .processing || !model.fullAccess)
+        .accessibilityLabel(model.phase == .recording ? "Aufnahme beenden" : "Aufnahme starten")
+    }
+
+    /// Links vom Mikro: während Aufnahme/Verarbeitung "Abbrechen", sonst "Nächster Schritt" für den gewählten Chat.
+    @ViewBuilder private var leftAction: some View {
+        if busy {
+            Button(action: model.cancelTapped) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 22, weight: .semibold))
+                    .frame(width: 52, height: 52)
+                    .background(Color(.secondarySystemBackground), in: Circle())
+            }
+            .foregroundStyle(.primary)
+            .accessibilityLabel("Abbrechen, nichts einfügen")
+        } else if model.fullAccess, !model.chatName.isEmpty {
+            Button(action: model.nextTapped) {
+                VStack(spacing: 3) {
+                    Image(systemName: "arrow.forward.circle").font(.title3)
+                    Text("Nächster\nSchritt").font(.caption.weight(.semibold)).multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+            }
+            .foregroundStyle(.primary)
+            .accessibilityLabel("Nächsten Schritt für \(model.chatName) vorschlagen lassen, ohne zu diktieren")
+        }
+    }
+
+    @ViewBuilder private var rightAction: some View {
+        if model.phase == .idle, !model.lastPrompt.isEmpty {
+            Button(action: model.editTapped) {
+                Label("Ändern", systemImage: "waveform.badge.mic")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(Color(.secondarySystemBackground), in: Capsule())
+            }
+            .foregroundStyle(.primary)
+            .fixedSize()
+            .accessibilityLabel("Prompt per Sprache ändern")
+        }
     }
 
     private func chatRow(id: String, name: String) -> some View {
@@ -277,7 +397,7 @@ struct KeyboardView: View {
         .foregroundStyle(.primary)
     }
 
-    private func key(systemImage: String? = nil, text: String? = nil, label: String,
+    func key(systemImage: String? = nil, text: String? = nil, label: String,
                      action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Group {
